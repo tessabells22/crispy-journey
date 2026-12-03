@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-11-16.1';
+var BUILD = '2026-12-03.1';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -408,6 +408,120 @@ function testNewAxoNotification() {
       headers: { Authorization: 'Bearer ' + prop_('SLACK_USER_TOKEN') }, payload: JSON.stringify({ channel: channel, text: text })
     }).getContentText());
   }
+}
+
+/* ---------- shift handover to Slack ----------
+   "Post to Slack" on the Shift handover page. The message is built here from
+   the sheet (never from text the page sends), so the button can only ever post
+   tracker data. Same rules as the handover page: an AXO counts as still open
+   when it is not closed and its latest update in that shift is not a pass. */
+var HANDOVER_MAX = 30;
+var HANDOVER_OPEN = ['Blocked', 'Urgent/High Prio', 'Failed - Initial', 'Failed - Develop/Deployment',
+  'Needs Monitoring', 'In Progress', 'Not Tested'];
+var HANDOVER_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '', 'Not Tested',
+  'In Progress', 'Needs Monitoring', 'Passed - Initial', 'Passed - Develop/Deployment'];
+
+function fmtDay_(iso, withYear) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return String(iso || '');
+  var m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var p = iso.split('-');
+  return m[Number(p[1]) - 1] + ' ' + Number(p[2]) + (withYear ? ', ' + p[0] : '');
+}
+
+function handoverMessage_(date, shift) {
+  date = String(date || '').trim(); shift = String(shift || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || SHIFTS.indexOf(shift) < 0) throw new Error('Pick a shift first.');
+  var axos = {}; readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { axos[r.AxoNumber] = r; });
+  var byAxo = {};
+  readRows_(UPDATE_SHEET, UPDATE_HEADERS).map(updateFromRow_).forEach(function (u) {
+    if (axos[u.axoNumber]) (byAxo[u.axoNumber] = byAxo[u.axoNumber] || []).push(u);
+  });
+  var rows = [], qas = {};
+  Object.keys(byAxo).forEach(function (num) {
+    // Newest first; reversed so that ties on createdAt favour the later sheet row.
+    var ups = byAxo[num].filter(function (u) { return u.shiftDate === date && u.shift === shift; }).reverse();
+    if (!ups.length) return;
+    ups.sort(function (x, y) { return String(y.createdAt).localeCompare(String(x.createdAt)); });
+    ups.forEach(function (u) { if (u.qa) qas[u.qa] = 1; });
+    var a = axos[num], last = ups[0];
+    if (String(a.State) === 'Closed' || HANDOVER_OPEN.indexOf(last.status) < 0) { rows.push(null); return; }
+    var latest = latestUpdate(byAxo[num].slice().reverse()) || last;
+    var noted = ups.filter(function (u) { return String(u.notes || '').trim(); })[0];
+    var rank = HANDOVER_ORDER.indexOf(latest.status);
+    rows.push({ a: a, status: latest.status, note: noted, rank: rank < 0 ? 5 : rank });
+  });
+  var updated = rows.length, open = rows.filter(Boolean);
+  open.sort(function (x, y) { return x.rank - y.rank || Number(y.a.AxoNumber) - Number(x.a.AxoNumber); });
+  var today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var trackerUrl = ''; try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
+  var nq = Object.keys(qas).length;
+  var lines = [':arrows_counterclockwise: *Shift handover, ' + shift + ' shift ' + fmtDay_(date, true) + '*'];
+  if (!updated) lines.push('No AXO updates were logged for this shift.');
+  else lines.push(open.length
+    ? '*' + open.length + ' AXO' + (open.length === 1 ? '' : 's') + ' still open*, please pick ' + (open.length === 1 ? 'it' : 'these') + ' up. (' + updated + ' AXO' + (updated === 1 ? '' : 's') + ' updated by ' + nq + ' QA' + (nq === 1 ? '' : 's') + ')'
+    : 'Nothing left open. ' + updated + ' AXO' + (updated === 1 ? '' : 's') + ' updated by ' + nq + ' QA' + (nq === 1 ? '' : 's') + ', all passed or closed.');
+  open.slice(0, HANDOVER_MAX).forEach(function (r) {
+    var a = r.a, link = /^https?:\/\//.test(String(a.Link || '')) ? String(a.Link) : '';
+    var num = link ? '<' + link + '|' + slackEsc_(a.AxoNumber) + '>' : slackEsc_(a.AxoNumber);
+    var type = String(a.Priority || '').trim().split(/[\s(]/)[0].toUpperCase();
+    var due = a.DueDate ? 'Due ' + fmtDay_(a.DueDate) : a.DueDateRaw ? 'Due ' + a.DueDateRaw : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(a.DueDate)) && a.DueDate <= today)
+      due = a.DueDate === today ? 'Due today' : due + ' (' + Math.round((new Date(today) - new Date(a.DueDate)) / 864e5) + 'd overdue)';
+    lines.push('');
+    lines.push('• *' + num + '*' + [type, r.status, due].filter(Boolean).map(function (s) { return ' · ' + slackEsc_(s); }).join(''));
+    lines.push('      ' + slackEsc_(a.Title || '(no title)'));
+    if (r.note) {
+      var n = String(r.note.notes).replace(/\s+/g, ' ').trim();
+      if (n.length > 280) n = n.slice(0, 277) + '…';
+      lines.push('      _' + slackEsc_(r.note.qa) + ':_ ' + slackEsc_(n));
+    }
+  });
+  if (open.length > HANDOVER_MAX) lines.push('', '…and ' + (open.length - HANDOVER_MAX) + ' more in the tracker.');
+  if (trackerUrl) lines.push('', '<' + trackerUrl + '|Open the tracker> and go to Shift handover for full notes.');
+  return { text: lines.join('\n'), open: open.length, updated: updated };
+}
+
+function postToQaChannel_(text) {
+  var hook = prop_('SLACK_NOTIFY_WEBHOOK'), channel = prop_('SLACK_NOTIFY_CHANNEL');
+  if (hook) {
+    var res = UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ text: text, unfurl_links: false }), muteHttpExceptions: true });
+    var code = res.getResponseCode();
+    if (code < 300) return;
+    var body = String(res.getContentText() || '').slice(0, 120);
+    if (code === 404 || /no_service|invalid_token|channel_not_found|channel_is_archived/.test(body))
+      throw new Error('Slack refused the webhook (' + body + '). In api.slack.com/apps > NPD QA Tracker > Incoming Webhooks, add a new webhook for #endorsement-npd-qa and paste it into Script Properties as SLACK_NOTIFY_WEBHOOK.');
+    throw new Error('Slack answered ' + code + ' ' + body);
+  }
+  if (!channel) throw new Error('Posting to Slack is not set up. Add SLACK_NOTIFY_WEBHOOK (an Incoming Webhook for #endorsement-npd-qa) in Script Properties.');
+  var r = JSON.parse(UrlFetchApp.fetch('https://slack.com/api/chat.postMessage', {
+    method: 'post', contentType: 'application/json; charset=utf-8', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + prop_('SLACK_USER_TOKEN') },
+    payload: JSON.stringify({ channel: channel, text: text, unfurl_links: false })
+  }).getContentText());
+  if (r.ok) return;
+  if (r.error === 'missing_scope') throw new Error('The Slack token cannot post. In api.slack.com/apps > NPD QA Tracker > OAuth & Permissions, add chat:write under User Token Scopes, reinstall the app, and paste the new token into SLACK_USER_TOKEN.');
+  if (r.error === 'channel_not_found' || r.error === 'not_in_channel') throw new Error('The Slack token cannot see the channel in SLACK_NOTIFY_CHANNEL. Check the channel ID and that the token owner is a member.');
+  throw new Error('Slack error: ' + r.error);
+}
+
+function handoverKey_(date, shift) { return 'HANDOVER_POSTED_' + date + '_' + shift; }
+
+/* Preview for the confirm dialog, plus who already posted this shift, if anyone. */
+function apiHandoverPreview(date, shift) {
+  var m = handoverMessage_(date, shift), prev = null;
+  try { prev = JSON.parse(prop_(handoverKey_(date, shift)) || 'null'); } catch (e) {}
+  m.posted = prev;
+  return m;
+}
+
+function apiPostHandover(date, shift, qa) {
+  qa = String(qa || '').trim();
+  if (!qa) throw new Error('Pick your name first.');
+  var m = handoverMessage_(date, shift);
+  postToQaChannel_(m.text + '\n\n_Posted by ' + slackEsc_(qa) + ' from the tracker_');
+  var rec = { by: qa, at: nowIso_() };
+  setProp_(handoverKey_(date, shift), JSON.stringify(rec));
+  return rec;
 }
 
 /* Time-trigger entry point. Re-scans a short window so dev-assignee thread

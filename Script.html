@@ -761,6 +761,38 @@
     $('reports-btn').onclick = function () { openView('reports'); };
     $('handover-btn').onclick = function () { S.hoPick = ''; openView('handover'); };
     $('h-shift').addEventListener('change', function () { S.hoPick = $('h-shift').value; renderHandover(); });
+    /* Post to Slack: the server builds the message from the sheet; we only show it. */
+    function slackPreview(text) {
+      // Slack mrkdwn to safe HTML: <url|label> links, *bold*, _italic_.
+      return esc(text).replace(/&lt;(https?:\/\/[^|<>\s]+)\|([^<>]*?)&gt;/g, function (m, url, label) {
+        return '<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>';
+      }).replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<b>$2</b>').replace(/(^|\s)_([^_\n]+)_/g, '$1<em>$2</em>')
+        .replace(/&amp;(lt|gt|amp);/g, '&$1;').replace(/:arrows_counterclockwise:\s?/g, '🔄 ');
+    }
+    $('h-slack').onclick = function () {
+      if (!requireMe()) return;
+      var pick = $('h-shift').value.split('|'), btn = $('h-slack');
+      btn.disabled = true;
+      call('apiHandoverPreview', pick[0], pick[1]).then(function (m) {
+        btn.disabled = false;
+        S.hoPost = pick;
+        $('ho-sub').textContent = m.open ? m.open + ' still open from the ' + pick[1] + ' shift. This is what the next shift will see.' : 'Nothing is open from this shift. You can still post it so the next shift knows.';
+        $('ho-preview').innerHTML = slackPreview(m.text + '\n\n_Posted by ' + me() + ' from the tracker_');
+        var w = $('ho-warn');
+        w.hidden = !m.posted;
+        if (m.posted) w.textContent = 'Already posted by ' + m.posted.by + (fmtStamp(m.posted.at) ? ' on ' + fmtStamp(m.posted.at) : '') + '. Post again only if something changed.';
+        $('ho-err').hidden = true; $('ho-post').disabled = false; $('ho-post').textContent = 'Post to Slack';
+        $('ho-dlg').showModal();
+      }, function (e) { btn.disabled = false; toast(e.message, true); });
+    };
+    $('ho-cancel').onclick = function () { $('ho-dlg').close(); };
+    $('ho-post').onclick = function () {
+      var btn = $('ho-post'), err = $('ho-err'), pick = S.hoPost || [];
+      btn.disabled = true; btn.textContent = 'Posting…'; err.hidden = true;
+      call('apiPostHandover', pick[0], pick[1], me()).then(function () {
+        $('ho-dlg').close(); toast('Posted to #endorsement-npd-qa.');
+      }, function (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; btn.textContent = 'Try again'; });
+    };
     $('h-body').onclick = function (e) {
       var c = e.target.closest('[data-open]'); if (!c || e.target.closest('a')) return;
       var a = S.byNum[c.getAttribute('data-open')]; if (!a) return;
