@@ -82,6 +82,7 @@
       <div class="board-head">
         <h2>Shift handover</h2>
         <select class="tb-sel" id="h-shift" aria-label="Shift"></select>
+        <button class="btn btn-sm" type="button" id="h-slack">Post to Slack</button>
       </div>
       <div id="h-body"></div>
     </main>
@@ -133,12 +134,26 @@
         <li>Pick your name at the top right. It is remembered on this browser.</li>
         <li>Open the AXO you worked on. <b>Needs a QA</b> lists AXOs nobody has touched yet, and <b>My AXOs</b> lists the ones you have updated.</li>
         <li>In the panel, pick a status, check the shift date and shift, write your notes, add any test file links, and save. Every update is kept as history.</li>
-        <li><b>Shift handover</b> (left rail) shows what the last shift updated, open items first. <b>Going stale</b> lists active AXOs with no update in the last 2 shifts.</li>
+        <li><b>Shift handover</b> (left rail) shows what the last shift updated, open items first. <b>Post to Slack</b> there sends the still-open list to #endorsement-npd-qa after you check a preview. <b>Going stale</b> lists active AXOs with no update in the last 2 shifts.</li>
         <li><b>Passed - Develop/Deployment</b> closes the AXO. A <b>[Backend]</b> AXO already closes at <b>Passed - Initial</b>. Use <b>Reopen</b> in the panel if it needs more work.</li>
         <li>If a new AXO is missing, click the sync status at the top to pull the latest posts from Slack.</li>
       </ol>
     </div>
     <div class="dlg-foot"><button class="btn btn-primary" type="button" id="help-close">Got it</button></div>
+  </dialog>
+
+  <!-- Shift handover: preview before posting to #endorsement-npd-qa -->
+  <dialog id="ho-dlg">
+    <div class="dlg-head"><h2>Post handover to #endorsement-npd-qa?</h2><p id="ho-sub">This is what the next shift will see.</p></div>
+    <div class="dlg-body">
+      <div class="err" id="ho-warn" hidden style="margin-bottom:10px"></div>
+      <div class="ho-preview" id="ho-preview"></div>
+      <div class="err" id="ho-err" hidden style="margin-top:10px"></div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" type="button" id="ho-cancel">Cancel</button>
+      <button class="btn btn-primary" type="button" id="ho-post">Post to Slack</button>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" hidden role="status"></div>

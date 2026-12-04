@@ -8,10 +8,12 @@ const { loadGas } = require('../tests/fake-gas');
 
 const root = path.join(__dirname, '..');
 const port = Number(process.env.PORT || 8788);
-const gas = loadGas({ props: { SLACK_USER_TOKEN: 'xoxp-preview', SLACK_CHANNEL_ID: 'G-preview',
+const gas = loadGas({ props: { SLACK_USER_TOKEN: 'xoxp-preview', SLACK_CHANNEL_ID: 'G-preview', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.invalid/preview',
   SLACK_LAST_SYNC: JSON.stringify({ at: new Date(Date.now() - 3 * 60e3).toISOString(), scanned: 12, parsed: 12, added: 0, updated: 0 }) } });
 const g = gas.ctx;
 g.setupSheets();
+// Fake Slack webhook: log what would be posted.
+gas.setFetch((url, o) => { console.log('[slack] ' + url + '\n' + JSON.parse(o.payload).text); return { code: 200, body: 'ok' }; });
 const qaTab = gas.ss.getSheetByName('QAs');
 ['Ley', 'Carla', 'Tessa', 'Joanne', 'AJ', 'Liza'].forEach((n, i) => qaTab.getRange(i + 2, 1, 1, 2).setValues([[n, 'TRUE']]));
 
@@ -27,8 +29,8 @@ const demo = [
   ['15688', '[Backend] - Bug AXO: Freight class missing on LTL quote (dummy)', 'High', 'Umbrella', 3, 'Rafael D']
 ];
 demo.forEach(([num, title, prio, client, due, dev]) => {
-  g.apiPasteAxo(`Axo Number: ${num} - ${title}\nPriority: ${prio}\nLink: https://example.axosoft.com/viewitem?id=${num}\nAdditional Info: Repro steps in the ticket. Check QA2 and DEV 800.\nRaised By: Hannah G\nDue Date: ${day(due)}\nClient: ${client}\nTicket Number: CS-${num.slice(1)}` +
-    (dev ? `\n@${dev} assigned to Axo ${num} - ${title}` : ''));
+  g.upsertAxos_([g.parseAxoPost(`Axo Number: ${num} - ${title}\nPriority: ${prio}\nLink: https://example.axosoft.com/viewitem?id=${num}\nAdditional Info: Repro steps in the ticket. Check QA2 and DEV 800.\nRaised By: Hannah G\nDue Date: ${day(due)}\nClient: ${client}\nTicket Number: CS-${num.slice(1)}` +
+    (dev ? `\n@${dev} assigned to Axo ${num} - ${title}` : ''))], 'slack');
 });
 const U = (axoNumber, qa, d, shift, status, notes) => g.apiAddUpdate({ axoNumber, qa, shiftDate: day(d), shift, status, notes,
   files: status.startsWith('Failed') ? [{ name: 'Failed TC screenshot', url: 'https://drive.google.com/preview' }] : [] });

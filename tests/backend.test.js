@@ -197,4 +197,40 @@ t('bootstrap returns each QA\'s usual shift', () => {
   assert.deepStrictEqual(plain(g.ctx.apiBootstrap().qaShifts), { Tessa: 'Night', EJ: 'Day' });
 });
 
+t('handover message lists only still-open AXOs from that shift and posts via webhook', () => {
+  const g = loadGas({ props: { SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/x' } });
+  [15744, 15745, 15746].forEach((num) => addAxo(g, post(num)));
+  const up = (axoNumber, status, notes, shift = 'Day', shiftDate = '2026-12-03') =>
+    g.ctx.apiAddUpdate({ axoNumber: String(axoNumber), qa: 'Tessa', shiftDate, shift, status, notes });
+  up(15744, 'Passed - Initial', '');
+  up(15744, 'Failed - Develop/Deployment', 'Scenario 2: consignee <mapped> as importer');
+  up(15745, 'Passed - Develop/Deployment', 'all good');       // closes
+  up(15746, 'Blocked', 'waiting on dev', 'Mid');              // other shift
+  const m = plain(g.ctx.apiHandoverPreview('2026-12-03', 'Day'));
+  assert.strictEqual(m.open, 1);
+  assert.strictEqual(m.updated, 2);
+  assert.strictEqual(m.posted, null);
+  assert.match(m.text, /Shift handover, Day shift Dec 3, 2026/);
+  assert.match(m.text, /<https:\/\/x\.axosoft\.com\/15744\|15744>\* · HIGH · Failed - Develop\/Deployment · Due Nov 20/);
+  assert.match(m.text, /_Tessa:_ Scenario 2: consignee &lt;mapped&gt; as importer/);
+  assert.doesNotMatch(m.text, /15745|15746/);
+  let sent;
+  g.setFetch((url, o) => { sent = { url, body: JSON.parse(o.payload) }; return { code: 200, body: 'ok' }; });
+  const rec = plain(g.ctx.apiPostHandover('2026-12-03', 'Day', 'Tessa'));
+  assert.strictEqual(sent.url, 'https://hooks.slack.com/services/T/B/x');
+  assert.match(sent.body.text, /Posted by Tessa from the tracker/);
+  assert.strictEqual(rec.by, 'Tessa');
+  assert.strictEqual(plain(g.ctx.apiHandoverPreview('2026-12-03', 'Day')).posted.by, 'Tessa');
+  assert.throws(() => g.ctx.apiPostHandover('2026-12-03', 'Day', ''), /name/);
+  assert.throws(() => g.ctx.apiHandoverPreview('bad', 'Day'), /shift/);
+});
+
+t('handover post explains missing chat:write and missing setup', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'xoxp', SLACK_NOTIFY_CHANNEL: 'C1' } });
+  g.setFetch(() => ({ body: { ok: false, error: 'missing_scope' } }));
+  assert.throws(() => g.ctx.apiPostHandover('2026-12-03', 'Night', 'Tessa'), /chat:write/);
+  const g2 = loadGas();
+  assert.throws(() => g2.ctx.apiPostHandover('2026-12-03', 'Night', 'Tessa'), /SLACK_NOTIFY_WEBHOOK/);
+});
+
 console.log(n + ' tests passed');
