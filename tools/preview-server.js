@@ -46,7 +46,7 @@ const sig = (axoNumber, stage, system, minsAgo, by, note) => ({ axoNumber, stage
   ts: (Date.now() / 1000 - minsAgo * 60).toFixed(6), link: 'https://example.slack.com/archives/G-preview/p1' + axoNumber });
 g.applyReadiness_([
   sig('15672', 'initial', '1006', 20, 'Alfred - NPD', 'ready for testing in 1006.'),
-  sig('15688', 'develop', '8080', 45, 'Matt - NPD', 'this is deployed boss (deploy to 8080 in #npd-cloud-testing)'),
+  sig('15688', 'develop', '8080', 45, 'Matt - NPD in #npd-cloud-testing', 'this is deployed boss @Riza - RnD'),
   sig('15630', 'develop', '8080', 90, 'Pam - BA', 'Ok to move to Develop'),
   sig('15611', 'initial', '1003', 3000, 'Alfred - NPD', 'deployed to 1003')
 ], [], { silent: true });

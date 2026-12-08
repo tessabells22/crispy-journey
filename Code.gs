@@ -510,8 +510,8 @@ function syncCloudTesting_() {
       nums.forEach(function (n) {
         signals.push({
           axoNumber: n, stage: readyStageFor_(system), system: system, ts: ok.ts,
-          by: names[ok.user] || ok.user || '',
-          note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140) + ' (deploy to ' + system + ' in #npd-cloud-testing)',
+          by: (names[ok.user] || ok.user || 'Dev') + ' in #npd-cloud-testing',
+          note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140),
           link: slackPermalink_(channel, ok.ts, msg.ts)
         });
       });
