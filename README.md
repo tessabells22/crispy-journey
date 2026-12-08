@@ -137,7 +137,8 @@ What counts as ready:
   request alone doesn't count.
 
 Each ready post ends with `@mentions` of the QAs on the current shift (QAs tab **Shift**;
-Day 5:00-12:59, Mid 13:00-21:59, Night 22:00-4:59 Manila). Their Slack IDs go in the QAs tab
+Day 5 AM-2 PM, Mid 1-10 PM, Night 10 PM-7 AM Manila; during an overlap everyone on either shift
+is tagged). Their Slack IDs go in the QAs tab
 **SlackId** column. A blank one is filled in automatically from Slack users the sync has seen
 whose name starts with the QA's name (for example `Glenn - QA` for Glenn; a `- QA` account wins
 over a dev with the same first name). Type an ID (`U…`, from Slack profile > ⋮ > Copy member ID)

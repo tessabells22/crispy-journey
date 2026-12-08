@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-09.1';
+var BUILD = '2026-12-09.2';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -471,13 +471,21 @@ function applyReadiness_(signals, threadSeen, opts) {
 
 /* ---------- on-shift QA mentions ----------
    Ready posts @mention the QAs whose usual shift (QAs tab, Shift) is the
-   current Manila shift: Day 5:00-12:59, Mid 13:00-21:59, Night 22:00-4:59
-   (same as the web app). Slack IDs come from the QAs tab SlackId column; a
+   current Manila shift. Shift hours (Tessa, 2026-12-09): Day 5 AM-2 PM,
+   Mid 1 PM-10 PM, Night 10 PM-7 AM. Where shifts overlap (5-7 AM, 1-2 PM)
+   everyone on either shift is tagged. Slack IDs come from the QAs tab SlackId column; a
    blank one is filled from Slack users the sync has seen whose name starts
    with the QA's name ("Glenn - QA" for Glenn). READY_MENTION=off turns it off. */
-function currentShiftName_() {
-  var h = (new Date().getUTCHours() + 8) % 24; // Manila is UTC+8 all year
-  return h >= 5 && h <= 12 ? 'Day' : h >= 13 && h <= 21 ? 'Mid' : 'Night';
+var SHIFT_HOURS = { Day: [5, 14], Mid: [13, 22], Night: [22, 7] }; // [start, end) Manila hour
+
+/* Shifts on duty at this moment (one, or two during an overlap). */
+function shiftsOnNow_(date) {
+  var d = date || new Date();
+  var h = (d.getUTCHours() + 8) % 24 + d.getUTCMinutes() / 60; // Manila is UTC+8 all year
+  return SHIFTS.filter(function (name) {
+    var r = SHIFT_HOURS[name];
+    return r[0] < r[1] ? h >= r[0] && h < r[1] : h >= r[0] || h < r[1];
+  });
 }
 
 /* Keep an id -> Slack name directory of users seen by the sync (mentions in
@@ -507,12 +515,12 @@ function slackIdForQa_(name, dir) {
 
 /* QAs on the current shift as [{ name, id }], filling blank SlackIds in the QAs tab. */
 function onShiftQas_() {
-  var shift = currentShiftName_();
+  var on = shiftsOnNow_().map(function (x) { return x.toLowerCase(); });
   var dir = {};
   try { dir = JSON.parse(prop_('SLACK_USER_DIR') || '{}'); } catch (e) {}
   var sh = sheet_(QA_SHEET, QA_HEADERS), col = QA_HEADERS.indexOf('SlackId') + 1;
   return activeQas_().filter(function (r) {
-    return String(r.Shift || '').trim().toLowerCase() === shift.toLowerCase();
+    return on.indexOf(String(r.Shift || '').trim().toLowerCase()) >= 0;
   }).map(function (r) {
     var id = String(r.SlackId || '').trim().replace(/^<@|>$/g, '');
     if (!id) {
@@ -527,7 +535,7 @@ function onShiftLine_() {
   if (String(prop_('READY_MENTION')).toLowerCase() === 'off') return '';
   var qas = onShiftQas_();
   if (!qas.length) return '';
-  return currentShiftName_() + ' shift: ' + qas.map(function (q) {
+  return shiftsOnNow_().join(' + ') + ' shift: ' + qas.map(function (q) {
     return /^[UW][A-Z0-9]+$/.test(q.id) ? '<@' + q.id + '>' : slackEsc_(q.name);
   }).join(' ');
 }
