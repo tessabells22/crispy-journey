@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-08.2';
+var BUILD = '2026-12-09.1';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -36,7 +36,8 @@ var UPDATE_HEADERS = ['Id', 'AxoNumber', 'QA', 'ShiftDate', 'Shift', 'Status', '
   'Files', 'CreatedAt', 'UpdatedAt'];
 
 var QA_SHEET = 'QAs';
-var QA_HEADERS = ['Name', 'Active', 'Shift'];
+// SlackId (U…) is filled in automatically from Slack names like "Glenn - QA"; type one in to override.
+var QA_HEADERS = ['Name', 'Active', 'Shift', 'SlackId'];
 
 var SHIFTS = ['Day', 'Mid', 'Night'];
 var STATUSES = ['Not Tested', 'In Progress', 'Passed - Initial', 'Passed - Develop/Deployment',
@@ -318,6 +319,7 @@ function syncSince_(oldestTs, opts) {
       (replies || []).forEach(function (r) { ids = ids.concat(mentionIds_(r.text)); if (r.user) ids.push(r.user); });
     }
     var names = ids.length ? userNames_(ids) : {};
+    rememberSlackUsers_(names);
     var axo = parseAxoPost(text, names);
     if (!axo) return;
     (replies || []).forEach(function (r) {
@@ -467,6 +469,69 @@ function applyReadiness_(signals, threadSeen, opts) {
   return changed;
 }
 
+/* ---------- on-shift QA mentions ----------
+   Ready posts @mention the QAs whose usual shift (QAs tab, Shift) is the
+   current Manila shift: Day 5:00-12:59, Mid 13:00-21:59, Night 22:00-4:59
+   (same as the web app). Slack IDs come from the QAs tab SlackId column; a
+   blank one is filled from Slack users the sync has seen whose name starts
+   with the QA's name ("Glenn - QA" for Glenn). READY_MENTION=off turns it off. */
+function currentShiftName_() {
+  var h = (new Date().getUTCHours() + 8) % 24; // Manila is UTC+8 all year
+  return h >= 5 && h <= 12 ? 'Day' : h >= 13 && h <= 21 ? 'Mid' : 'Night';
+}
+
+/* Keep an id -> Slack name directory of users seen by the sync (mentions in
+   the AXO posts tag every QA), so QA names can be matched to Slack IDs. */
+function rememberSlackUsers_(names) {
+  var add = Object.keys(names || {}).filter(function (id) { return /^[UW][A-Z0-9]+$/.test(id) && names[id] && names[id] !== id; });
+  if (!add.length) return;
+  var dir = {};
+  try { dir = JSON.parse(prop_('SLACK_USER_DIR') || '{}'); } catch (e) {}
+  var changed = false;
+  add.forEach(function (id) { if (dir[id] !== names[id]) { dir[id] = names[id]; changed = true; } });
+  if (changed) setProp_('SLACK_USER_DIR', JSON.stringify(dir));
+}
+
+function slackIdForQa_(name, dir) {
+  var n = String(name || '').trim().toLowerCase();
+  if (!n) return '';
+  var hits = Object.keys(dir).filter(function (id) {
+    var d = String(dir[id]).trim().toLowerCase();
+    return d === n || d.indexOf(n + ' ') === 0 || d.indexOf(n + '-') === 0;
+  });
+  // Prefer a "- QA" account when a name is shared (e.g. a dev with the same first name).
+  var qa = hits.filter(function (id) { return /(^|[\s-])qa$/i.test(String(dir[id]).trim()); });
+  if (qa.length === 1) return qa[0];
+  return hits.length === 1 ? hits[0] : '';
+}
+
+/* QAs on the current shift as [{ name, id }], filling blank SlackIds in the QAs tab. */
+function onShiftQas_() {
+  var shift = currentShiftName_();
+  var dir = {};
+  try { dir = JSON.parse(prop_('SLACK_USER_DIR') || '{}'); } catch (e) {}
+  var sh = sheet_(QA_SHEET, QA_HEADERS), col = QA_HEADERS.indexOf('SlackId') + 1;
+  return activeQas_().filter(function (r) {
+    return String(r.Shift || '').trim().toLowerCase() === shift.toLowerCase();
+  }).map(function (r) {
+    var id = String(r.SlackId || '').trim().replace(/^<@|>$/g, '');
+    if (!id) {
+      id = slackIdForQa_(r.Name, dir);
+      if (id) sh.getRange(r._row, col).setValue(id);
+    }
+    return { name: r.Name, id: id };
+  });
+}
+
+function onShiftLine_() {
+  if (String(prop_('READY_MENTION')).toLowerCase() === 'off') return '';
+  var qas = onShiftQas_();
+  if (!qas.length) return '';
+  return currentShiftName_() + ' shift: ' + qas.map(function (q) {
+    return /^[UW][A-Z0-9]+$/.test(q.id) ? '<@' + q.id + '>' : slackEsc_(q.name);
+  }).join(' ');
+}
+
 function readyMessage_(r, trackerUrl, qas) {
   var dev = r.Readiness === 'develop';
   var head = (dev ? ':rocket: *AXO ' : ':large_green_circle: *AXO ') + slackEsc_(r.AxoNumber) + ' is ready for ' +
@@ -478,7 +543,9 @@ function readyMessage_(r, trackerUrl, qas) {
   if (/^https?:\/\//.test(String(r.ReadySource || ''))) links.push('<' + r.ReadySource + '|See the message>');
   if (trackerUrl) links.push('<' + trackerUrl + '|Open the tracker>');
   if (/^https?:\/\//.test(String(r.Link || ''))) links.push('<' + r.Link + '|Axosoft>');
-  return [head, slackEsc_(r.Title || ''), said, who, links.join(' · ')].filter(Boolean).join('\n');
+  var tag = '';
+  try { tag = onShiftLine_(); } catch (e) { console.warn('on-shift mentions: ' + e.message); }
+  return [head, slackEsc_(r.Title || ''), said, who, links.join(' · '), tag].filter(Boolean).join('\n');
 }
 
 /* #npd-cloud-testing: deploy requests that name an AXO and a system count

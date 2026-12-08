@@ -136,6 +136,13 @@ What counts as ready:
   and a system, once a thread reply confirms it (`this is deployed`, `done`, `fyi @QA`). The
   request alone doesn't count.
 
+Each ready post ends with `@mentions` of the QAs on the current shift (QAs tab **Shift**;
+Day 5:00-12:59, Mid 13:00-21:59, Night 22:00-4:59 Manila). Their Slack IDs go in the QAs tab
+**SlackId** column. A blank one is filled in automatically from Slack users the sync has seen
+whose name starts with the QA's name (for example `Glenn - QA` for Glenn; a `- QA` account wins
+over a dev with the same first name). Type an ID (`U…`, from Slack profile > ⋮ > Copy member ID)
+to fix a wrong match. A QA with no ID is named in plain text. `READY_MENTION=off` turns it off.
+
 Ignored: questions, lines with not / yet / will / requesting / please deploy / pending, replies
 from people whose Slack name ends in `QA`, and closed AXOs. A post goes out when the stage or
 system changes, or when a dev says it's ready again after a Failed update. The first sync after
@@ -152,7 +159,7 @@ add `channels:history` under User Token Scopes, reinstall, paste the new token i
 - **AXOs**: one row per AXO. `State` is Active or Closed. `DevAssignees` is a JSON list.
   `Readiness` (initial / develop), `ReadySystem`, `ReadyAt`, `ReadySource` … hold the latest ready signal.
 - **Updates**: one row per QA update. `Files` is a JSON list of `{name, url}`.
-- **QAs**: names for the picker.
+- **QAs**: names for the picker, usual shift, and Slack ID for on-shift mentions.
 
 Avoid editing the AXOs and Updates tabs by hand while people are using the app.
 

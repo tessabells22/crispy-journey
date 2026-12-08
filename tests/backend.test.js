@@ -369,4 +369,34 @@ t('thread replies are read at most REPLY_FETCH_MAX per run, newest first, the re
   assert.strictEqual(axos.filter((a) => a.readiness).length, 3);
 });
 
+t('ready posts @mention the QAs on the current shift, Slack IDs matched from names the sync has seen', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  g.ctx.setupSheets();
+  const shift = g.ctx.currentShiftName_();
+  const other = shift === 'Day' ? 'Mid' : 'Day';
+  g.ss.getSheetByName('QAs').getRange(2, 1, 4, 4).setValues([
+    ['Norma', 'TRUE', shift, ''], ['Glenn', 'TRUE', shift, ''], ['EJ', 'TRUE', other, ''], ['Aaron', 'TRUE', shift, 'UAARON']]);
+  const posts = [], parent = ts(60);
+  const names = { U1: 'Maria', U2: 'Alfred - NPD', U3: 'Norma - QA', U5: 'Glenn - NPD', U6: 'Glenn - QA', U7: 'EJ - QA' };
+  const replies = { [parent]: [
+    { ts: ts(30), user: 'U1', text: 'Please assign a tester <@U3> <@U5> <@U6> <@U7>' },
+    { ts: ts(29), user: 'U2', text: 'ready for testing in 1002' }] };
+  const history = [{ ts: parent, text: post(16500), reply_count: 2, latest_reply: replies[parent][1].ts }];
+  const fake = readyFake(posts, () => history, replies);
+  g.setFetch((url, o) => {
+    if (/users.info/.test(url)) { const id = new URL(url).searchParams.get('user'); return { body: { ok: true, user: { profile: { display_name: names[id] || id } } } }; }
+    return fake(url, o);
+  });
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  const last = ready[0].split('\n').pop();
+  assert.strictEqual(last, shift + ' shift: <@U3> <@U6> <@UAARON>');
+  // IDs found are written to the QAs tab so they can be checked or corrected.
+  const qa = plain(g.ss.getSheetByName('QAs').dump());
+  assert.strictEqual(qa[1][3], 'U3'); assert.strictEqual(qa[2][3], 'U6'); assert.strictEqual(qa[3][3], '');
+  g.props.READY_MENTION = 'off';
+  assert.ok(!/shift:/.test(g.ctx.readyMessage_({ AxoNumber: '1', Readiness: 'initial', ReadySystem: '1001' }, '', [])));
+});
+
 console.log(n + ' tests passed');
