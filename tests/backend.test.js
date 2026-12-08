@@ -351,4 +351,22 @@ t('ready-for-QA: closed AXOs are ignored and a re-deploy after a fail posts agai
   assert.ok(ready.every((p) => /16301/.test(p)));
 });
 
+t('thread replies are read at most REPLY_FETCH_MAX per run, newest first, the rest next run', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', REPLY_FETCH_MAX: '2', READY_INIT: 'yes' } });
+  let calls = 0;
+  const msgs = [16401, 16402, 16403].map((num, i) => ({ ts: ts(100 - i), text: post(num), reply_count: 1, latest_reply: ts(50 - i) }));
+  const replies = {}; msgs.forEach((m) => { replies[m.ts] = [{ ts: m.latest_reply, user: 'U2', text: 'deployed to 1005' }]; });
+  const fake = readyFake([], () => msgs.slice().reverse(), replies);
+  g.setFetch((url, o) => { if (/conversations.replies/.test(url)) calls++; return fake(url, o); });
+  g.ctx.syncSlack();
+  assert.strictEqual(calls, 2);
+  let axos = plain(g.ctx.apiBootstrap()).axos;
+  assert.deepStrictEqual(axos.filter((a) => a.readiness).map((a) => a.axoNumber).sort(), ['16402', '16403']);
+  g.props.SLACK_LAST_SYNC = '';
+  g.ctx.syncSlack();
+  assert.strictEqual(calls, 3);
+  axos = plain(g.ctx.apiBootstrap()).axos;
+  assert.strictEqual(axos.filter((a) => a.readiness).length, 3);
+});
+
 console.log(n + ' tests passed');
