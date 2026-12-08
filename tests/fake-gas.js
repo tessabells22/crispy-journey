@@ -47,7 +47,7 @@ function loadGas(opts = {}) {
     PropertiesService: { getScriptProperties: () => ({
       getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
-    CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
     Utilities: {
       formatDate: (d, tz, fmt) => new Date(d.getTime() + 8 * 3600e3).toISOString().slice(0, 10),
       getUuid: () => 'u-' + Math.random().toString(36).slice(2, 10),

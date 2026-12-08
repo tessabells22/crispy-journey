@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-08.1';
+var BUILD = '2026-12-08.2';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -296,6 +296,9 @@ function syncSince_(oldestTs, opts) {
   var known = {};
   readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { if (r.SlackTs) known[r.SlackTs] = r; });
   var parsed = [], signals = [], threadSeen = [], maxTs = Number(prop_('SLACK_LAST_TS') || 0);
+  // Slack allows ~50 conversations.replies calls a minute; the rest wait for the next run
+  // (history comes newest first, so the newest threads are read first).
+  var fetchBudget = Number(prop_('REPLY_FETCH_MAX') || 25);
   messages.forEach(function (msg) {
     if (msg.subtype === 'channel_join' || msg.subtype === 'channel_leave') return;
     if (Number(msg.ts) > maxTs) maxTs = Number(msg.ts);
@@ -306,7 +309,7 @@ function syncSince_(oldestTs, opts) {
     var seenTs = row ? String(row.ThreadReplyTs || '') : '';
     var fresh = !msg.latest_reply || !seenTs || Number(msg.latest_reply) > Number(seenTs);
     var closed = row && (row.State || 'Active') === 'Closed';
-    if (msg.reply_count && !opts.noReplies && fresh && !closed) {
+    if (msg.reply_count && !opts.noReplies && fresh && !closed && fetchBudget-- > 0) {
       try {
         replies = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 200 }).messages || [])
           .filter(function (r) { return r.ts !== msg.ts; })
@@ -772,6 +775,10 @@ function syncSlack() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return; // a previous run is still going
   lock.releaseLock();
+  // A slow run (Slack rate limits) must not overlap the next minute's trigger.
+  var cache = CacheService.getScriptCache();
+  if (cache.get('sync_running')) return;
+  cache.put('sync_running', '1', 330);
   try {
     // Wide enough to catch "ready for testing" replies days after the AXO was posted.
     var windowDays = Math.max(Number(prop_('SLACK_REPLY_WINDOW_DAYS') || 3), Number(prop_('READY_WINDOW_DAYS') || 14));
@@ -785,6 +792,8 @@ function syncSlack() {
   } catch (e) {
     setProp_('SLACK_LAST_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
     console.error('syncSlack: ' + e.message);
+  } finally {
+    cache.remove('sync_running');
   }
 }
 
