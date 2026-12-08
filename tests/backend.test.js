@@ -372,8 +372,9 @@ t('thread replies are read at most REPLY_FETCH_MAX per run, newest first, the re
 t('ready posts @mention the QAs on the current shift, Slack IDs matched from names the sync has seen', () => {
   const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
   g.ctx.setupSheets();
-  const shift = g.ctx.currentShiftName_();
-  const other = shift === 'Day' ? 'Mid' : 'Day';
+  const on = Array.from(g.ctx.shiftsOnNow_());
+  const shift = on[0];
+  const other = ['Day', 'Mid', 'Night'].filter((x) => on.indexOf(x) < 0)[0];
   g.ss.getSheetByName('QAs').getRange(2, 1, 4, 4).setValues([
     ['Norma', 'TRUE', shift, ''], ['Glenn', 'TRUE', shift, ''], ['EJ', 'TRUE', other, ''], ['Aaron', 'TRUE', shift, 'UAARON']]);
   const posts = [], parent = ts(60);
@@ -391,12 +392,25 @@ t('ready posts @mention the QAs on the current shift, Slack IDs matched from nam
   const ready = posts.filter((p) => /is ready for/.test(p));
   assert.strictEqual(ready.length, 1);
   const last = ready[0].split('\n').pop();
-  assert.strictEqual(last, shift + ' shift: <@U3> <@U6> <@UAARON>');
+  assert.strictEqual(last, on.join(' + ') + ' shift: <@U3> <@U6> <@UAARON>');
   // IDs found are written to the QAs tab so they can be checked or corrected.
   const qa = plain(g.ss.getSheetByName('QAs').dump());
   assert.strictEqual(qa[1][3], 'U3'); assert.strictEqual(qa[2][3], 'U6'); assert.strictEqual(qa[3][3], '');
   g.props.READY_MENTION = 'off';
   assert.ok(!/shift:/.test(g.ctx.readyMessage_({ AxoNumber: '1', Readiness: 'initial', ReadySystem: '1001' }, '', [])));
+});
+
+t('shift hours: Day 5-14, Mid 13-22, Night 22-7 Manila, overlaps list both', () => {
+  const g = loadGas();
+  const at = (h, m = 0) => Array.from(g.ctx.shiftsOnNow_(new Date(Date.UTC(2026, 11, 9, (h - 8 + 24) % 24, m))));
+  assert.deepStrictEqual(at(4), ['Night']);
+  assert.deepStrictEqual(at(5), ['Day', 'Night']);
+  assert.deepStrictEqual(at(6, 59), ['Day', 'Night']);
+  assert.deepStrictEqual(at(7), ['Day']);
+  assert.deepStrictEqual(at(13, 30), ['Day', 'Mid']);
+  assert.deepStrictEqual(at(14), ['Mid']);
+  assert.deepStrictEqual(at(21, 59), ['Mid']);
+  assert.deepStrictEqual(at(22), ['Night']);
 });
 
 console.log(n + ' tests passed');
