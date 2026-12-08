@@ -292,12 +292,92 @@ function closesAxo(title, status) {
   return status === 'Passed - Initial' && /\[\s*back[\s-]?end\s*\]/i.test(String(title || ''));
 }
 
+/* ============================================================
+   READY-FOR-QA SIGNALS
+   A dev or BA tells QA an AXO is ready in one of three ways:
+     • a reply in the AXO's #axo-assignments thread: "ready for testing in 1006"
+       (Initial round, systems 1001-1009) or "Ok to move to Develop" / "8080"
+       (Quality/Develop round, system 8080);
+     • the workflow's "Please assign a tester" reply in that thread;
+     • a deploy request in #npd-cloud-testing naming the AXO and the system,
+       confirmed by a "this is deployed" (or "fyi @QA") reply.
+   Keyword plus system-number rules; every hit keeps a link to its message.
+   ============================================================ */
+var INITIAL_SYSTEM_RE = /\b(100[1-9])\b/;
+var DEVELOP_SYSTEM_RE = /\b8080\b/;
+// Words that turn a ready-sounding line into a not-yet line or a question.
+var NOT_READY_RE = /\b(not|isn'?t|aren'?t|wasn'?t|yet|requesting|request|can you|could you|pls deploy|please deploy|will|once|until|pending|waiting|blocked|failed|still)\b/i;
+var READY_WORD_RE = /\b(ready|deployed|available|updated|good to test|ok(ay)? to test|go for (testing|qa)|you can (now )?test|can now test|for (qa|testing))\b/i;
+var MOVE_TO_DEVELOP_RE = /\b(ok(ay)?|good|go|ready|clear(ed)?|approved?|safe|can)\b[^.\n?]{0,30}\b(move|moving|merge|merging|push|pushing|promote|proceed)\b[^.\n?]{0,20}\bdevelop\b/i;
+
+function readyStageFor_(system) {
+  if (DEVELOP_SYSTEM_RE.test(system)) return 'develop';
+  if (INITIAL_SYSTEM_RE.test(system)) return 'initial';
+  return '';
+}
+
+/* One thread reply -> { stage: 'initial'|'develop', system } or null. */
+function parseReadySignal(text, userNames) {
+  // Keep a link's label: Slack often turns "1006" into <http://1006|1006>.
+  var s = cleanSlackText(String(text == null ? '' : text).replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, '$2'), userNames).replace(/\s+/g, ' ').trim();
+  if (!s || /\?\s*$/.test(s) || NOT_READY_RE.test(s)) return null;
+  if (MOVE_TO_DEVELOP_RE.test(s)) return { stage: 'develop', system: '8080' };
+  if (!READY_WORD_RE.test(s)) return null;
+  var dev = s.match(DEVELOP_SYSTEM_RE);
+  if (dev) return { stage: 'develop', system: '8080' };
+  var ini = s.match(INITIAL_SYSTEM_RE);
+  if (ini) return { stage: 'initial', system: ini[1] };
+  return null;
+}
+
+/* The NPD Axo Assignment workflow's "Please assign a tester" thread reply.
+   It says the AXO is ready but not which system, so the dev's own reply
+   (usually a minute later) supplies that. */
+function isAssignTesterPing(text) {
+  return /please assign a tester/i.test(cleanSlackText(text));
+}
+
+/* AXO numbers named in a #npd-cloud-testing post: "AXO 15764 [2774] - ...",
+   "bugfix/axo-15766", "AXO#15700". */
+function axoNumbersIn(text) {
+  var s = cleanSlackText(text), out = [], m, re = /\baxo[\s\-_#:]*(\d{4,6})\b/gi;
+  while ((m = re.exec(s))) if (out.indexOf(m[1]) < 0) out.push(m[1]);
+  return out;
+}
+
+/* Target system of a #npd-cloud-testing deploy request ("update 8080",
+   "deploy ... to 1001"). '' when none. */
+function deployTargetSystem(text) {
+  var s = cleanSlackText(text);
+  var dev = s.match(DEVELOP_SYSTEM_RE);
+  if (dev) return '8080';
+  var ini = s.match(INITIAL_SYSTEM_RE);
+  return ini ? ini[1] : '';
+}
+
+/* A reply confirming the deploy: "this is deployed boss", "done", "updated",
+   or the "fyi @Christopher - QA" hand-off. Not "will deploy later". */
+function isDeployedReply(text) {
+  var s = cleanSlackText(text).replace(/\s+/g, ' ').trim();
+  if (!s || /\?\s*$/.test(s)) return false;
+  if (/\b(not|isn'?t|yet|will|once|until|pending|failed|error)\b/i.test(s)) return false;
+  return /\b(deployed|done|updated|completed|live)\b/i.test(s) || /\bfyi\b[^\n]*@/i.test(s);
+}
+
+function readinessLabel(stage, system) {
+  if (stage === 'initial') return 'Ready: Initial' + (system ? ' · ' + system : '');
+  if (stage === 'develop') return 'Ready: Develop · ' + (system || '8080');
+  return 'Waiting on dev';
+}
+
 /* Node export for tests; ignored by Apps Script. */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     cleanSlackText: cleanSlackText, blocksToText: blocksToText, splitAxoLine: splitAxoLine,
     normalizeDueDate: normalizeDueDate, parseAssignments: parseAssignments,
     parseAxoPost: parseAxoPost, mergeAxo: mergeAxo,
-    legacyUpdatesFrom: legacyUpdatesFrom, latestUpdate: latestUpdate, closesAxo: closesAxo
+    legacyUpdatesFrom: legacyUpdatesFrom, latestUpdate: latestUpdate, closesAxo: closesAxo,
+    parseReadySignal: parseReadySignal, isAssignTesterPing: isAssignTesterPing, axoNumbersIn: axoNumbersIn,
+    deployTargetSystem: deployTargetSystem, isDeployedReply: isDeployedReply, readinessLabel: readinessLabel
   };
 }

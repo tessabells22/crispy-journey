@@ -233,4 +233,122 @@ t('handover post explains missing chat:write and missing setup', () => {
   assert.throws(() => g2.ctx.apiPostHandover('2026-12-03', 'Night', 'Tessa'), /SLACK_NOTIFY_WEBHOOK/);
 });
 
+function readyFake(posts, history, replies, cloud = {}) {
+  return (url, o) => {
+    if (/hooks.slack.com/.test(url)) { posts.push(JSON.parse(o.payload).text); return { code: 200, body: 'ok' }; }
+    const u = new URL(url);
+    const m = u.pathname.split('/').pop();
+    const ch = u.searchParams.get('channel');
+    if (m === 'auth.test') return { body: { ok: true, url: 'https://acme.slack.com/' } };
+    if (m === 'users.info') return { body: { ok: true, user: { profile: { display_name: { U1: 'Maria', U2: 'Alfred - NPD', U3: 'Norma - QA', U4: 'Matt - NPD' }[u.searchParams.get('user')] || 'Someone' } } } };
+    if (m === 'conversations.history') return { body: { ok: true, messages: ch === 'C9' ? (cloud.history || []) : history() } };
+    if (m === 'conversations.replies') {
+      const src = ch === 'C9' ? (cloud.replies || {}) : replies;
+      return { body: { ok: true, messages: [{ ts: u.searchParams.get('ts') }].concat(src[u.searchParams.get('ts')] || []) } };
+    }
+    return { body: { ok: false, error: 'unknown_method' } };
+  };
+}
+const ts = (minsAgo) => (Date.now() / 1000 - minsAgo * 60).toFixed(6);
+
+t('ready-for-QA: first run records silently, then a dev reply posts once to the QA channel', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X' } });
+  const posts = [];
+  const parent = ts(600), oldParent = ts(700);
+  const replies = { [oldParent]: [{ ts: ts(690), user: 'U2', text: 'ready for testing in 1004' }] };
+  let history = [{ ts: oldParent, text: post(16100), reply_count: 1, latest_reply: replies[oldParent][0].ts }];
+  g.setFetch(readyFake(posts, () => history, replies));
+  g.ctx.syncSlack(); // first run: records 16100 as ready, posts only the new-AXO message
+  let a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16100');
+  assert.strictEqual(a.readiness, 'initial'); assert.strictEqual(a.readySystem, '1004');
+  assert.ok(!posts.some((p) => /is ready for/.test(p)));
+  assert.ok(g.props.READY_INIT);
+
+  // New AXO; a QA chats, then the workflow ping and the dev's reply arrive.
+  replies[parent] = [
+    { ts: ts(5), user: 'U3', text: 'testing in 1006 now' },
+    { ts: ts(4), user: 'U1', text: 'Please assign a tester <@U3>' },
+    { ts: ts(3), user: 'U2', text: 'ready for testing in <http://1006|1006>.' }
+  ];
+  history = history.concat([{ ts: parent, text: post(16101), reply_count: 3, latest_reply: replies[parent][2].ts }]);
+  g.ctx.syncSlack();
+  let ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1, ready.join('\n---\n'));
+  assert.ok(/AXO 16101 is ready for Initial testing in 1006/.test(ready[0]) && /Alfred - NPD/.test(ready[0]) && /See the message/.test(ready[0]) && /thread_ts=/.test(ready[0]));
+  g.ctx.syncSlack(); // nothing new
+  assert.strictEqual(posts.filter((p) => /is ready for/.test(p)).length, 1);
+
+  // Initial passes, BA says ok to move to Develop -> second post naming the QA.
+  g.ctx.apiAddUpdate({ axoNumber: '16101', qa: 'Norma', shiftDate: '2026-12-08', shift: 'Day', status: 'Passed - Initial', notes: '' });
+  replies[parent].push({ ts: ts(1), user: 'U1', text: 'Ok to move to Develop' });
+  history[1].latest_reply = replies[parent][3].ts; history[1].reply_count = 4;
+  g.ctx.syncSlack();
+  ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 2);
+  assert.ok(/AXO 16101 is ready for Develop testing in 8080/.test(ready[1]) && /Tested earlier by Norma/.test(ready[1]));
+  a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16101');
+  assert.strictEqual(a.readiness, 'develop');
+  assert.ok(/archives\/G1\/p/.test(a.readySource));
+});
+
+t('ready-for-QA: a workflow ping alone waits for the dev reply, then posts without a system', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], parent = ts(60);
+  const replies = { [parent]: [{ ts: ts(2), user: 'U1', text: 'Please assign a tester <@U3>' }] };
+  const history = [{ ts: parent, text: post(16200), reply_count: 1, latest_reply: replies[parent][0].ts }];
+  g.setFetch(readyFake(posts, () => history, replies));
+  g.ctx.syncSlack();
+  assert.ok(!posts.some((p) => /is ready for/.test(p)));
+  replies[parent][0].ts = ts(15); history[0].latest_reply = replies[parent][0].ts; // now older than the wait
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  assert.ok(/AXO 16200 is ready for Initial testing\*/.test(ready[0]), ready[0]);
+});
+
+t('ready-for-QA: #npd-cloud-testing counts once the deploy is confirmed, and reports missing scope', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', CLOUD_TESTING_CHANNEL_ID: 'C9', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [];
+  const history = [{ ts: ts(300), text: post(15764) }];
+  const req = ts(200);
+  const cloud = { history: [{ ts: req, user: 'U1', text: 'hi boss requesting to update 8080. Thank you\n```AXO 15764 [2774] - [Frontend] - Bug AXO- Hazmat```', reply_count: 0 }], replies: {} };
+  g.setFetch(readyFake(posts, () => history, {}, cloud));
+  g.ctx.syncSlack();
+  assert.ok(!posts.some((p) => /is ready for/.test(p))); // request alone is not ready
+  cloud.replies[req] = [{ ts: ts(10), user: 'U4', text: 'this is deployed boss <@U1>' }, { ts: ts(9), user: 'U1', text: 'fyi <@U3>' }];
+  cloud.history[0].reply_count = 2; cloud.history[0].latest_reply = cloud.replies[req][1].ts;
+  g.ctx.syncSlack();
+  let ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  assert.ok(/AXO 15764 is ready for Develop testing in 8080/.test(ready[0]) && /Matt - NPD/.test(ready[0]) && /archives\/C9\/p/.test(ready[0]));
+  g.ctx.syncSlack();
+  assert.strictEqual(posts.filter((p) => /is ready for/.test(p)).length, 1);
+
+  const g2 = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', CLOUD_TESTING_CHANNEL_ID: 'C9' } });
+  g2.setFetch((url) => /C9/.test(url) ? { body: { ok: false, error: 'missing_scope' } } : slackFake([])(url));
+  g2.ctx.syncSlack();
+  assert.match(g2.props.CLOUD_LAST_ERROR, /channels:history/);
+  assert.ok(!g2.props.SLACK_LAST_ERROR);
+});
+
+t('ready-for-QA: closed AXOs are ignored and a re-deploy after a fail posts again', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], p1 = ts(100), p2 = ts(90);
+  const replies = { [p1]: [{ ts: ts(50), user: 'U2', text: 'deployed to 1003' }], [p2]: [{ ts: ts(50), user: 'U2', text: 'deployed to 1003' }] };
+  const history = [{ ts: p1, text: post(16301), reply_count: 1, latest_reply: replies[p1][0].ts }, { ts: p2, text: post(16302) }];
+  g.setFetch(readyFake(posts, () => history, replies));
+  g.ctx.syncSlack();
+  assert.strictEqual(posts.filter((p) => /is ready for/.test(p)).length, 1);
+  g.ctx.apiAddUpdate({ axoNumber: '16301', qa: 'Norma', shiftDate: '2026-12-08', shift: 'Day', status: 'Failed - Initial', notes: 'still broken' });
+  replies[p1].push({ ts: ts(1), user: 'U2', text: 'fixed, ready for testing in 1003' });
+  history[0].latest_reply = replies[p1][1].ts;
+  // 16302 gets closed before its reply shows up.
+  g.ctx.apiAddUpdate({ axoNumber: '16302', qa: 'Norma', shiftDate: '2026-12-08', shift: 'Day', status: 'Passed - Develop/Deployment', notes: '' });
+  history[1].reply_count = 1; history[1].latest_reply = replies[p2][0].ts;
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 2);
+  assert.ok(ready.every((p) => /16301/.test(p)));
+});
+
 console.log(n + ' tests passed');

@@ -129,4 +129,31 @@ t('closesAxo: Backend closes at Passed - Initial, others at Develop/Deployment',
   assert.strictEqual(P.closesAxo('[Backend] x', 'In Progress'), false);
 });
 
+t('ready-for-QA replies: system number plus a ready word, negations and questions ignored', () => {
+  const r = (x) => JSON.parse(JSON.stringify(P.parseReadySignal(x)));
+  assert.deepStrictEqual(r('ready for testing in <http://1006|1006>.'), { stage: 'initial', system: '1006' });
+  assert.deepStrictEqual(r('deployed to 1002'), { stage: 'initial', system: '1002' });
+  assert.deepStrictEqual(r('Ok to move to Develop'), { stage: 'develop', system: '8080' });
+  assert.deepStrictEqual(r('good to go, you can move this to develop'), { stage: 'develop', system: '8080' });
+  assert.deepStrictEqual(r('8080 is updated'), { stage: 'develop', system: '8080' });
+  for (const no of ['ok to move to develop?', 'not yet ready for testing in 1006', 'will be ready for testing in 1003 tomorrow',
+    'hi boss requesting to update 8080', 'please deploy to 1001', 'ready for testing', 'testing in 1006 now', '<@U2> assigned to Axo 15764'])
+    assert.strictEqual(P.parseReadySignal(no), null, no);
+  assert.ok(P.isAssignTesterPing('Please assign a tester <@U1|Glenn - QA>'));
+});
+
+t('#npd-cloud-testing: AXO numbers, target system, deploy confirmation', () => {
+  assert.deepStrictEqual(Array.from(P.axoNumbersIn('hi boss requesting to update 8080.\n```AXO 15764 [2774] - [Frontend] - Bug AXO- Hazmat```')), ['15764']);
+  assert.deepStrictEqual(Array.from(P.axoNumbersIn('requesting to deploy `bugfix/axo-15766` to 1001')), ['15766']);
+  assert.deepStrictEqual(Array.from(P.axoNumbersIn('deploy Coleto Dev DB to 1002')), []);
+  assert.strictEqual(P.deployTargetSystem('requesting to deploy `bugfix/axo-15766` to 1001'), '1001');
+  assert.strictEqual(P.deployTargetSystem('requesting to update 8080'), '8080');
+  assert.ok(P.isDeployedReply('this is deployed boss <@U1|Riza - RnD>'));
+  assert.ok(P.isDeployedReply('fyi <@U2|Christopher - QA> <@U3|Norma - QA>'));
+  assert.ok(!P.isDeployedReply('will deploy later'));
+  assert.ok(!P.isDeployedReply('is this deployed?'));
+  assert.strictEqual(P.readinessLabel('initial', '1006'), 'Ready: Initial · 1006');
+  assert.strictEqual(P.readinessLabel('', ''), 'Waiting on dev');
+});
+
 console.log(n + ' tests passed');
