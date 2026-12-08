@@ -12,7 +12,7 @@ the update form and history.
 ## What QAs do
 
 1. Pick their name at the top right (remembered per browser).
-2. Open the AXO they worked on from a queue (**Needs a QA**, **My AXOs**, **Due in 2 days**,
+2. Open the AXO they worked on from a queue (**Ready to test**, **Needs a QA**, **My AXOs**, **Due in 2 days**,
    **Blocked or failing**, ...), or use **Add update** at the top.
 3. In the side panel, record status, shift date, shift (Day / Mid / Night), notes and test
    file links. The shift date and shift default to the current Manila shift.
@@ -68,6 +68,10 @@ channel and the workflow is not changed.
 | `SLACK_NOTIFY_CHANNEL` | optional, used only without a webhook: channel ID to post to with the user token (needs the `chat:write` user scope). |
 | `SYNC_EVERY_MIN` | optional, default `3`: minutes between Slack syncs. |
 | `SLACK_REPLY_WINDOW_DAYS` | optional, default `3`: how many days back each run re-checks for late "assigned to" replies |
+| `READY_WINDOW_DAYS` | optional, default `14`: how many days of #axo-assignments threads are watched for "ready for testing" replies. Threads are re-read only when they get a new reply. |
+| `CLOUD_TESTING_CHANNEL_ID` | optional: ID of #npd-cloud-testing (starts with `C`). Needs the `channels:history` user scope. Blank turns that channel off. |
+| `CLOUD_WINDOW_DAYS` | optional, default `3`: days of #npd-cloud-testing deploy requests to watch |
+| `READY_NOTIFY_MAX_HOURS` | optional, default `24`: ready signals older than this are recorded but not posted |
 
 6. In the Sheet: **AXO Tracker > Test Slack connection**. Check **Executions** in Apps Script:
    it should list the last few posts parsed as AXOs.
@@ -114,9 +118,39 @@ a closed AXO.
 If the real workflow output differs from this, add a sample to `tests/parser.test.js`,
 see what gets picked up, then adjust the label list at the top of `Parser.gs`.
 
+## Ready for QA
+
+Not every AXO is testable when it is posted: a dev fixes it, a BA checks it, then QA tests.
+Each sync looks for the message that says an AXO is ready and posts it to #endorsement-npd-qa
+(same webhook as new AXOs). The AXO card shows **Ready: Initial · 1006**,
+**Ready: Develop · 8080**, or **Waiting on dev**, and the **Ready to test** queue lists AXOs
+that are ready with no QA update since.
+
+What counts as ready:
+
+- **#axo-assignments thread replies** with a ready word and a system: `ready for testing in 1006`,
+  `deployed to 1003` → Initial (systems 1001-1009). `Ok to move to Develop`, `8080 is updated`
+  → Develop on 8080. The workflow's `Please assign a tester` reply counts too; the system comes
+  from the dev's reply (it waits 10 minutes for one).
+- **#npd-cloud-testing**: a deploy request that names the AXO (`AXO 15764 …`, `bugfix/axo-15766`)
+  and a system, once a thread reply confirms it (`this is deployed`, `done`, `fyi @QA`). The
+  request alone doesn't count.
+
+Ignored: questions, lines with not / yet / will / requesting / please deploy / pending, replies
+from people whose Slack name ends in `QA`, and closed AXOs. A post goes out when the stage or
+system changes, or when a dev says it's ready again after a Failed update. The first sync after
+install and all backfills only record; they never post. Each AXO keeps a link to the message
+that matched, so QAs can check it.
+
+To turn on #npd-cloud-testing: in api.slack.com/apps > NPD QA Tracker > OAuth & Permissions,
+add `channels:history` under User Token Scopes, reinstall, paste the new token into
+`SLACK_USER_TOKEN`, set `CLOUD_TESTING_CHANNEL_ID`, then run **AXO Tracker > Test
+#npd-cloud-testing access**. Errors are kept in `CLOUD_LAST_ERROR` and never stop the main sync.
+
 ## Sheet tabs
 
 - **AXOs**: one row per AXO. `State` is Active or Closed. `DevAssignees` is a JSON list.
+  `Readiness` (initial / develop), `ReadySystem`, `ReadyAt`, `ReadySource` … hold the latest ready signal.
 - **Updates**: one row per QA update. `Files` is a JSON list of `{name, url}`.
 - **QAs**: names for the picker.
 

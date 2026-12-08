@@ -21,13 +21,15 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-03.1';
+var BUILD = '2026-12-08.1';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
 var AXO_HEADERS = ['AxoNumber', 'Title', 'Priority', 'Link', 'AdditionalInfo', 'RaisedBy',
   'DueDate', 'DueDateRaw', 'Client', 'TicketNumber', 'DevAssignees', 'Source', 'SlackTs',
-  'PostedAt', 'State', 'ClosedAt', 'CreatedAt', 'UpdatedAt'];
+  'PostedAt', 'State', 'ClosedAt', 'CreatedAt', 'UpdatedAt',
+  // Ready-for-QA signal (see READY FOR QA below). Readiness is initial|develop|'' .
+  'Readiness', 'ReadySystem', 'ReadyAt', 'ReadyTs', 'ReadySource', 'ReadyBy', 'ReadyNote', 'ThreadReplyTs'];
 
 var UPDATE_SHEET = 'Updates';
 var UPDATE_HEADERS = ['Id', 'AxoNumber', 'QA', 'ShiftDate', 'Shift', 'Status', 'Notes',
@@ -64,6 +66,8 @@ function onOpen() {
     .addItem('Import last 30 days from Slack', 'backfillSlack')
     .addItem('Start auto-sync (every 3 min)', 'setupSlackSync')
     .addItem('Sync now', 'syncSlack')
+    .addItem('Test #npd-cloud-testing access', 'testCloudTestingConnection')
+    .addItem('Post a sample ready-for-QA message', 'testReadyNotification')
     .addToUi();
 }
 
@@ -89,6 +93,9 @@ function sheet_(name, headers) {
   if (first.join('|') !== headers.join('|') && (sh.getLastRow() === 0 || !first[0])) {
     sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
     sh.setFrozenRows(1);
+  } else if (first.join('|') !== headers.join('|') && first.every(function (v, i) { return !v || v === headers[i]; })) {
+    // Columns added in a later version: label the new trailing headers in place.
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
   }
   return sh;
 }
@@ -124,7 +131,9 @@ function axoFromRow_(r) {
     additionalInfo: r.AdditionalInfo, raisedBy: r.RaisedBy, dueDate: r.DueDate,
     dueDateRaw: r.DueDateRaw, client: r.Client, ticketNumber: r.TicketNumber,
     devAssignees: devs, source: r.Source, slackTs: r.SlackTs, postedAt: r.PostedAt,
-    state: r.State || 'Active', closedAt: r.ClosedAt, createdAt: r.CreatedAt, updatedAt: r.UpdatedAt
+    state: r.State || 'Active', closedAt: r.ClosedAt, createdAt: r.CreatedAt, updatedAt: r.UpdatedAt,
+    readiness: r.Readiness || '', readySystem: r.ReadySystem || '', readyAt: r.ReadyAt || '', readyTs: r.ReadyTs || '',
+    readySource: r.ReadySource || '', readyBy: r.ReadyBy || '', readyNote: r.ReadyNote || '', threadReplyTs: r.ThreadReplyTs || ''
   };
 }
 
@@ -135,7 +144,9 @@ function axoToRow_(a) {
     DueDateRaw: a.dueDateRaw, Client: a.client, TicketNumber: a.ticketNumber,
     DevAssignees: JSON.stringify(a.devAssignees || []), Source: a.source, SlackTs: a.slackTs,
     PostedAt: a.postedAt, State: a.state || 'Active', ClosedAt: a.closedAt || '',
-    CreatedAt: a.createdAt, UpdatedAt: a.updatedAt
+    CreatedAt: a.createdAt, UpdatedAt: a.updatedAt,
+    Readiness: a.readiness || '', ReadySystem: a.readySystem || '', ReadyAt: a.readyAt || '', ReadyTs: a.readyTs || '',
+    ReadySource: a.readySource || '', ReadyBy: a.readyBy || '', ReadyNote: a.readyNote || '', ThreadReplyTs: a.threadReplyTs || ''
   };
 }
 
@@ -160,6 +171,7 @@ function upsertAxos_(incoming, source) {
         var before = axoFromRow_(existingRow);
         var merged = mergeAxo(before, inc);
         merged.state = before.state; merged.closedAt = before.closedAt;
+        READY_KEYS.forEach(function (k) { merged[k] = before[k]; });
         merged.source = before.source; merged.createdAt = before.createdAt;
         merged.slackTs = before.slackTs || inc.slackTs || '';
         merged.postedAt = before.postedAt || inc.postedAt || '';
@@ -261,7 +273,12 @@ function messageText_(msg) {
 
 function tsToIso_(ts) { return new Date(Number(ts) * 1000).toISOString(); }
 
-/* Fetch posts since `oldestTs`, parse them, pull assignee replies, upsert. */
+var READY_KEYS = ['readiness', 'readySystem', 'readyAt', 'readyTs', 'readySource', 'readyBy', 'readyNote', 'threadReplyTs'];
+
+/* Fetch posts since `oldestTs`, parse them, pull assignee replies, upsert.
+   Thread replies are fetched only when a thread has a reply newer than the
+   one last read (ThreadReplyTs), so a wide window stays cheap. Ready-for-QA
+   replies found there are applied after the upsert (applyReadiness_). */
 function syncSince_(oldestTs, opts) {
   opts = opts || {};
   var channel = prop_('SLACK_CHANNEL_ID');
@@ -276,29 +293,55 @@ function syncSince_(oldestTs, opts) {
     cursor = (page.response_metadata && page.response_metadata.next_cursor) || '';
   } while (cursor);
 
-  var parsed = [], maxTs = Number(prop_('SLACK_LAST_TS') || 0);
+  var known = {};
+  readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { if (r.SlackTs) known[r.SlackTs] = r; });
+  var parsed = [], signals = [], threadSeen = [], maxTs = Number(prop_('SLACK_LAST_TS') || 0);
   messages.forEach(function (msg) {
     if (msg.subtype === 'channel_join' || msg.subtype === 'channel_leave') return;
     if (Number(msg.ts) > maxTs) maxTs = Number(msg.ts);
     var text = messageText_(msg);
     var ids = mentionIds_(text);
     var replies = [];
-    if (msg.reply_count && !opts.noReplies) {
+    var row = known[msg.ts];
+    var seenTs = row ? String(row.ThreadReplyTs || '') : '';
+    var fresh = !msg.latest_reply || !seenTs || Number(msg.latest_reply) > Number(seenTs);
+    var closed = row && (row.State || 'Active') === 'Closed';
+    if (msg.reply_count && !opts.noReplies && fresh && !closed) {
       try {
-        replies = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 100 }).messages || [])
+        replies = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 200 }).messages || [])
           .filter(function (r) { return r.ts !== msg.ts; })
-          .map(function (r) { return r.text || (r.blocks ? blocksToText(r.blocks) : ''); });
-      } catch (e) { console.warn('replies failed for ' + msg.ts + ': ' + e.message); }
-      replies.forEach(function (r) { ids = ids.concat(mentionIds_(r)); });
+          .map(function (r) { return { ts: r.ts, user: r.user || '', text: r.text || (r.blocks ? blocksToText(r.blocks) : '') }; });
+      } catch (e) { console.warn('replies failed for ' + msg.ts + ': ' + e.message); replies = null; }
+      (replies || []).forEach(function (r) { ids = ids.concat(mentionIds_(r.text)); if (r.user) ids.push(r.user); });
     }
     var names = ids.length ? userNames_(ids) : {};
     var axo = parseAxoPost(text, names);
     if (!axo) return;
-    replies.forEach(function (r) {
-      parseAssignments(r, names).forEach(function (a) {
+    (replies || []).forEach(function (r) {
+      parseAssignments(r.text, names).forEach(function (a) {
         if (a.axoNumber === axo.axoNumber && axo.devAssignees.indexOf(a.assignee) < 0) axo.devAssignees.push(a.assignee);
       });
     });
+    if (replies && replies.length) {
+      var hold = false;
+      replies.forEach(function (r) {
+        if (seenTs && Number(r.ts) <= Number(seenTs)) return;
+        // QAs talk in the same thread ("testing in 1006 now"); only dev/BA/workflow replies count.
+        if (/(^|[\s-])QA$/i.test(String(names[r.user] || '').trim())) return;
+        var sig = parseReadySignal(r.text, names);
+        var ping = !sig && isAssignTesterPing(r.text);
+        if (!sig && !ping) return;
+        // A bare workflow ping has no system; wait a few minutes for the dev's reply that names it.
+        if (ping && Date.now() / 1000 - Number(r.ts) < READY_PING_WAIT_MIN * 60) { hold = true; return; }
+        signals.push({
+          axoNumber: axo.axoNumber, stage: sig ? sig.stage : '', system: sig ? sig.system : '', ts: r.ts,
+          by: ping ? 'NPD Axo Assignment workflow' : (names[r.user] || r.user || ''),
+          note: cleanSlackText(r.text, names).replace(/\s+/g, ' ').trim().slice(0, 140),
+          link: slackPermalink_(channel, r.ts, msg.ts)
+        });
+      });
+      if (!hold) threadSeen.push({ axoNumber: axo.axoNumber, ts: replies[replies.length - 1].ts });
+    }
     axo.slackTs = msg.ts;
     axo.postedAt = tsToIso_(msg.ts);
     parsed.push(axo);
@@ -307,12 +350,208 @@ function syncSince_(oldestTs, opts) {
   // Oldest first so the earliest post for an AXO number is the one recorded.
   parsed.sort(function (a, b) { return Number(a.slackTs) - Number(b.slackTs); });
   var result = upsertAxos_(parsed, 'slack');
+  if (!opts.noReplies) result.ready = applyReadiness_(signals, threadSeen, opts);
   if (maxTs) setProp_('SLACK_LAST_TS', maxTs);
   setProp_('SLACK_LAST_SYNC', JSON.stringify({
     at: nowIso_(), scanned: messages.length, parsed: parsed.length,
     added: result.added.length, updated: result.updated.length
   }));
   return result;
+}
+
+/* ============================================================
+   READY FOR QA
+   Detects when an AXO is ready for QA testing and posts it to the QA
+   channel. Signals (parsed in Parser.gs):
+     • #axo-assignments thread replies: "ready for testing in 1006" → Initial;
+       "Ok to move to Develop" / "8080" → Develop. The workflow's "Please assign
+       a tester" reply counts too, taking the system from the dev's reply.
+     • #npd-cloud-testing (optional, CLOUD_TESTING_CHANNEL_ID): a deploy
+       request naming "AXO 15764" and a system, once a reply confirms it
+       ("this is deployed", "done", "fyi @QA"). Needs channels:history.
+   Each AXO keeps its latest signal (Readiness, ReadySystem, ReadySource …).
+   A post goes out when the stage or system changes, or when the dev says
+   it's ready again after a Failed update. The first run after install,
+   and backfills, only record; they never post.
+   Script Properties:
+     • CLOUD_TESTING_CHANNEL_ID   ID of #npd-cloud-testing (C…); blank = off
+     • READY_WINDOW_DAYS          days of #axo-assignments threads to watch (14)
+     • READY_NOTIFY_MAX_HOURS     don't post signals older than this (24)
+   ============================================================ */
+var READY_PING_WAIT_MIN = 10;
+
+function slackPermalink_(channel, ts, threadTs) {
+  var team = slackTeamUrl_();
+  if (!team || !channel || !/^\d+\.\d+$/.test(String(ts))) return '';
+  var url = team.replace(/\/?$/, '/') + 'archives/' + channel + '/p' + String(ts).replace('.', '');
+  if (threadTs && threadTs !== ts) url += '?thread_ts=' + threadTs + '&cid=' + channel;
+  return url;
+}
+
+/* Apply ready signals to the AXOs tab and post the ones that are news.
+   `threadSeen` advances each thread's ThreadReplyTs so replies aren't re-read.
+   Returns the AXO numbers whose readiness changed. */
+function applyReadiness_(signals, threadSeen, opts) {
+  opts = opts || {};
+  var changed = [], posts = [];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var sh = sheet_(AXO_SHEET, AXO_HEADERS);
+    var rows = {};
+    readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { rows[r.AxoNumber] = r; });
+    var ups = {};
+    readRows_(UPDATE_SHEET, UPDATE_HEADERS).forEach(function (u) { (ups[u.AxoNumber] = ups[u.AxoNumber] || []).push(u); });
+    var dirty = {};
+    (threadSeen || []).forEach(function (t) {
+      var r = rows[t.axoNumber];
+      if (r && Number(t.ts) > Number(r.ThreadReplyTs || 0)) { r.ThreadReplyTs = t.ts; dirty[t.axoNumber] = true; }
+    });
+
+    var init = !!prop_('READY_INIT');
+    var maxAge = Number(prop_('READY_NOTIFY_MAX_HOURS') || 24) * 3600;
+    var byAxo = {};
+    (signals || []).forEach(function (s) { (byAxo[s.axoNumber] = byAxo[s.axoNumber] || []).push(s); });
+    Object.keys(byAxo).forEach(function (num) {
+      var r = rows[num];
+      if (!r || (r.State || 'Active') === 'Closed') return;
+      var list = byAxo[num].filter(function (s) { return Number(s.ts) > Number(r.ReadyTs || 0); })
+        .sort(function (a, b) { return Number(a.ts) - Number(b.ts); });
+      if (!list.length) return;
+      var mine = ups[num] || [];
+      var passedInitial = mine.some(function (u) { return u.Status === 'Passed - Initial'; }) || /\[\s*back[\s-]?end\s*\]/i.test(r.Title);
+      list.forEach(function (s) { if (!s.stage) s.stage = passedInitial ? 'develop' : 'initial'; });
+      var sig = list[list.length - 1];
+      var system = sig.system;
+      if (!system) {
+        var prior = list.filter(function (s) { return s.system && s.stage === sig.stage; }).pop();
+        system = prior ? prior.system : (r.Readiness === sig.stage ? r.ReadySystem : '');
+        if (!system && sig.stage === 'develop') system = '8080';
+      }
+      var news = sig.stage !== r.Readiness || system !== r.ReadySystem ||
+        mine.some(function (u) { return /^Failed/.test(u.Status) && String(u.CreatedAt) > String(r.ReadyAt || ''); });
+      r.Readiness = sig.stage; r.ReadySystem = system; r.ReadyTs = sig.ts; r.ReadyAt = tsToIso_(sig.ts);
+      r.ReadySource = sig.link || ''; r.ReadyBy = sig.by || ''; r.ReadyNote = sig.note || '';
+      dirty[num] = true;
+      if (!news) return;
+      changed.push(num);
+      if (init && !opts.silent && Date.now() / 1000 - Number(sig.ts) <= maxAge) {
+        var qas = {}; mine.forEach(function (u) { if (u.QA) qas[u.QA] = 1; });
+        posts.push({ row: r, qas: Object.keys(qas) });
+      }
+    });
+
+    Object.keys(dirty).forEach(function (num) {
+      var r = rows[num];
+      sh.getRange(r._row, 1, 1, AXO_HEADERS.length).setValues([rowValues_(r, AXO_HEADERS)]);
+    });
+    if (!init && !opts.silent) setProp_('READY_INIT', nowIso_());
+  } finally {
+    lock.releaseLock();
+  }
+
+  if (posts.length) {
+    var trackerUrl = '';
+    try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
+    posts.slice(0, NOTIFY_MAX).forEach(function (p) {
+      try { postToQaChannel_(readyMessage_(p.row, trackerUrl, p.qas)); }
+      catch (e) {
+        setProp_('SLACK_NOTIFY_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
+        console.warn('ready notify failed: ' + e.message);
+      }
+    });
+  }
+  return changed;
+}
+
+function readyMessage_(r, trackerUrl, qas) {
+  var dev = r.Readiness === 'develop';
+  var head = (dev ? ':rocket: *AXO ' : ':large_green_circle: *AXO ') + slackEsc_(r.AxoNumber) + ' is ready for ' +
+    (dev ? 'Develop' : 'Initial') + ' testing' + (r.ReadySystem ? ' in ' + slackEsc_(r.ReadySystem) : '') + '*' +
+    (r.Priority ? ' · ' + slackEsc_(String(r.Priority).split(/[\s(]/)[0].toUpperCase()) : '');
+  var said = r.ReadyNote ? '_' + slackEsc_(r.ReadyBy || 'Dev') + ': "' + slackEsc_(r.ReadyNote) + '"_' : '';
+  var who = dev && qas && qas.length ? 'Tested earlier by ' + slackEsc_(qas.join(', ')) : '';
+  var links = [];
+  if (/^https?:\/\//.test(String(r.ReadySource || ''))) links.push('<' + r.ReadySource + '|See the message>');
+  if (trackerUrl) links.push('<' + trackerUrl + '|Open the tracker>');
+  if (/^https?:\/\//.test(String(r.Link || ''))) links.push('<' + r.Link + '|Axosoft>');
+  return [head, slackEsc_(r.Title || ''), said, who, links.join(' · ')].filter(Boolean).join('\n');
+}
+
+/* #npd-cloud-testing: deploy requests that name an AXO and a system count
+   once a reply confirms the deploy. Errors are recorded, never thrown, so
+   the main sync keeps working without this channel. */
+function syncCloudTesting_() {
+  var channel = prop_('CLOUD_TESTING_CHANNEL_ID');
+  if (!channel) return [];
+  try {
+    var days = Number(prop_('CLOUD_WINDOW_DAYS') || 3);
+    var oldest = Date.now() / 1000 - days * 86400;
+    var messages = [], cursor = '';
+    do {
+      var page = slackApi_('conversations.history', { channel: channel, oldest: String(oldest), limit: 200, cursor: cursor });
+      messages = messages.concat(page.messages || []);
+      cursor = (page.response_metadata && page.response_metadata.next_cursor) || '';
+    } while (cursor);
+    var seen = {};
+    try { seen = JSON.parse(prop_('CLOUD_SEEN') || '{}'); } catch (e) {}
+    var signals = [];
+    messages.forEach(function (msg) {
+      var text = msg.text || (msg.blocks ? blocksToText(msg.blocks) : '');
+      var nums = axoNumbersIn(text), system = deployTargetSystem(text);
+      if (!nums.length || !system || !msg.reply_count) return;
+      if (seen[msg.ts] && msg.latest_reply && Number(msg.latest_reply) <= Number(seen[msg.ts])) return;
+      var replies = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 200 }).messages || [])
+        .filter(function (r) { return r.ts !== msg.ts; });
+      var ok = replies.filter(function (r) { return isDeployedReply(r.text || (r.blocks ? blocksToText(r.blocks) : '')); })[0];
+      seen[msg.ts] = msg.latest_reply || (replies.length ? replies[replies.length - 1].ts : msg.ts);
+      if (!ok) return;
+      var names = userNames_([ok.user].concat(mentionIds_(ok.text)).filter(Boolean));
+      nums.forEach(function (n) {
+        signals.push({
+          axoNumber: n, stage: readyStageFor_(system), system: system, ts: ok.ts,
+          by: (names[ok.user] || ok.user || 'Dev') + ' in #npd-cloud-testing',
+          note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140),
+          link: slackPermalink_(channel, ok.ts, msg.ts)
+        });
+      });
+    });
+    Object.keys(seen).forEach(function (ts) { if (Number(ts) < oldest) delete seen[ts]; });
+    setProp_('CLOUD_SEEN', JSON.stringify(seen));
+    setProp_('CLOUD_LAST_ERROR', '');
+    return applyReadiness_(signals, [], {});
+  } catch (e) {
+    var msg = /missing_scope/.test(e.message)
+      ? 'The Slack token cannot read #npd-cloud-testing. Add channels:history under User Token Scopes in api.slack.com/apps > NPD QA Tracker, reinstall, and paste the new token into SLACK_USER_TOKEN.'
+      : e.message;
+    setProp_('CLOUD_LAST_ERROR', JSON.stringify({ at: nowIso_(), error: msg }));
+    console.warn('cloud-testing sync: ' + msg);
+    return [];
+  }
+}
+
+/* Run from the editor to check #npd-cloud-testing access and what would match. */
+function testCloudTestingConnection() {
+  var channel = prop_('CLOUD_TESTING_CHANNEL_ID');
+  if (!channel) throw new Error('Set CLOUD_TESTING_CHANNEL_ID in Script Properties first (the C… ID of #npd-cloud-testing).');
+  var hist;
+  try { hist = slackApi_('conversations.history', { channel: channel, limit: 50 }); }
+  catch (e) {
+    if (/missing_scope/.test(e.message)) throw new Error('Token lacks channels:history. Add it under User Token Scopes, reinstall the app, and update SLACK_USER_TOKEN.');
+    throw e;
+  }
+  var hits = (hist.messages || []).filter(function (m) { return axoNumbersIn(m.text || '').length && deployTargetSystem(m.text || ''); });
+  console.log('Read ' + (hist.messages || []).length + ' messages; ' + hits.length + ' deploy requests name an AXO and a system.');
+  hits.forEach(function (m) { console.log(axoNumbersIn(m.text).join(',') + ' → ' + deployTargetSystem(m.text) + ' · ' + (m.reply_count || 0) + ' replies'); });
+}
+
+/* Run from the editor to post one sample ready message for the newest ready AXO. */
+function testReadyNotification() {
+  var rows = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return r.Readiness; });
+  if (!rows.length) throw new Error('No AXO has a ready signal yet.');
+  rows.sort(function (a, b) { return String(b.ReadyAt).localeCompare(String(a.ReadyAt)); });
+  var trackerUrl = ''; try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
+  postToQaChannel_('(test) ' + readyMessage_(rows[0], trackerUrl, []));
 }
 
 /* Workspace URL (e.g. https://acme.slack.com/), cached from auth.test so the
@@ -534,12 +773,15 @@ function syncSlack() {
   if (!lock.tryLock(1000)) return; // a previous run is still going
   lock.releaseLock();
   try {
-    var windowDays = Number(prop_('SLACK_REPLY_WINDOW_DAYS') || 3);
+    // Wide enough to catch "ready for testing" replies days after the AXO was posted.
+    var windowDays = Math.max(Number(prop_('SLACK_REPLY_WINDOW_DAYS') || 3), Number(prop_('READY_WINDOW_DAYS') || 14));
     var last = Number(prop_('SLACK_LAST_TS') || 0);
     var oldest = last ? last - windowDays * 86400 : Date.now() / 1000 - windowDays * 86400;
     var r = syncSince_(oldest);
     notifyNewAxos_(r.added);
-    console.log('syncSlack: added ' + r.added.join(',') + ' updated ' + r.updated.join(','));
+    var cloud = syncCloudTesting_();
+    console.log('syncSlack: added ' + r.added.join(',') + ' updated ' + r.updated.join(',') +
+      ' ready ' + (r.ready || []).concat(cloud || []).join(','));
   } catch (e) {
     setProp_('SLACK_LAST_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
     console.error('syncSlack: ' + e.message);
@@ -558,7 +800,7 @@ function syncDue_() {
 /* Run once from the editor to import history. Default 30 days. */
 function backfillSlack(days) {
   var d = Number(days) || 30;
-  var r = syncSince_(Date.now() / 1000 - d * 86400);
+  var r = syncSince_(Date.now() / 1000 - d * 86400, { silent: true });
   console.log('backfill ' + d + 'd: added ' + r.added.length + ', updated ' + r.updated.length);
   return r;
 }

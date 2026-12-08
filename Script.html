@@ -22,6 +22,7 @@
   function sColor(s) { return STATUS_VAR[s] ? 'var(' + STATUS_VAR[s] + ')' : 'var(--line-strong)'; }
 
   var QUEUES = [
+    { key: 'ready', label: 'Ready to test', color: 'var(--ok)', test: function (a) { return a.readyNow; } },
     { key: 'needs', label: 'Needs a QA', color: 'var(--orange)', test: function (a) { return !a.closed && !a.latest; } },
     { key: 'mine', label: 'My AXOs', color: 'var(--brand)', test: function (a) { return !a.closed && a.qas.indexOf(me()) >= 0; } },
     { key: 'due', label: 'Due in 2 days', color: 'var(--warn)', alert: true, test: function (a) { return !a.closed && a.dueIn !== null && a.dueIn <= 2; } },
@@ -170,6 +171,8 @@
       var cs = currentShift();
       a.shiftsSince = a.latest && /^\d{4}-\d{2}-\d{2}$/.test(a.latest.shiftDate || '') ? shiftIndex(cs.date, cs.shift) - shiftIndex(a.latest.shiftDate, a.latest.shift) : null;
       a.stale = !a.closed && a.shiftsSince !== null && a.shiftsSince > STALE_SHIFTS;
+      // Ready for QA: a dev/BA signal with no QA update logged since.
+      a.readyNow = !a.closed && !!a.readiness && !a.updates.some(function (u) { return (u.createdAt || '') > (a.readyAt || ''); });
       a.lastKey = a.latest ? a.latest.shiftDate + shiftRank(a.latest.shift) + a.latest.createdAt : '';
     });
     S.byNum = byNum;
@@ -191,12 +194,13 @@
     var closedWeek = all().filter(function (a) { return a.closed && a.closedAt >= weekAgo; }).length;
     var stats = [
       ['active', all().filter(queueDef('active').test).length, 'active', ''],
+      ['ready', all().filter(queueDef('ready').test).length, 'ready to test', ''],
       ['needs', needs, 'need a QA', needs ? 'warm' : ''],
       ['due', all().filter(queueDef('due').test).length, 'due in 2 days', ''],
       ['attention', all().filter(queueDef('attention').test).length, 'blocked or failing', ''],
       ['closed', closedWeek, 'closed this week', '']
     ];
-    stats[2][3] = stats[2][1] ? 'warm' : ''; stats[3][3] = stats[3][1] ? 'hot' : '';
+    stats[3][3] = stats[3][1] ? 'warm' : ''; stats[4][3] = stats[4][1] ? 'hot' : '';
     $('stats').innerHTML = stats.map(function (s) {
       return '<button class="stat ' + s[3] + '" type="button" data-queue="' + s[0] + '"><b>' + s[1] + '</b><span>' + s[2] + '</span></button>';
     }).join('');
@@ -288,6 +292,17 @@
   function statusPill(s) {
     return s ? '<span class="pill" style="--c:' + sColor(s) + '">' + esc(s) + '</span>' : '<span class="pill none">No QA yet</span>';
   }
+  function readyLabel(a) {
+    if (a.readiness === 'initial') return 'Ready: Initial' + (a.readySystem ? ' · ' + a.readySystem : '');
+    if (a.readiness === 'develop') return 'Ready: Develop · ' + (a.readySystem || '8080');
+    return 'Waiting on dev';
+  }
+  function readyTag(a) {
+    // No signal but QA already on it: the tag would only be noise.
+    if (a.closed || (!a.readiness && a.latest)) return '';
+    var tip = a.readiness ? (a.readyBy ? a.readyBy + ': ' : '') + (a.readyNote || '') : 'No ready-for-testing message from a dev or BA yet';
+    return '<span class="tag ready ' + (a.readiness ? (a.readyNow ? 'now' : 'seen') : 'wait') + '" title="' + esc(tip) + '">' + esc(readyLabel(a)) + '</span>';
+  }
   function trail(a) {
     var ups = a.updates.slice(0, 8).reverse();
     if (!ups.length) return '';
@@ -323,7 +338,7 @@
         var note = a.latest && a.latest.notes ? '<div class="c-note"><b>' + esc(a.latest.qa) + ':</b> ' + esc(a.latest.notes) + '</div>' : '';
         return '<article class="card' + (a.closed ? ' closed' : '') + '" data-open="' + esc(a.axoNumber) + '" aria-current="' + (S.open === a.axoNumber) + '" style="--sc:' + (a.status ? sColor(a.status) : 'var(--orange)') + '" tabindex="0">' +
           '<div class="c-top"><span class="c-num">' + esc(a.axoNumber) + '</span>' + (a.priority ? '<span class="prio ' + a.prio + '" title="' + esc(a.priority) + '">' + esc(shortPrio(a.priority)) + '</span>' : '') +
-          statusPill(a.status) + (a.closed ? '<span class="tag closed">Closed</span>' : '') + '</div>' +
+          statusPill(a.status) + readyTag(a) + (a.closed ? '<span class="tag closed">Closed</span>' : '') + '</div>' +
           '<div class="c-title">' + esc(a.title || '(no title)') + '</div>' +
           '<div class="c-meta">' + meta.join('') + '</div>' +
           '<div class="c-side">' + (a.qas.length ? '<span class="avs">' + a.qas.slice(0, 5).map(function (q) { return avatar(q); }).join('') + '</span>' : '') +
@@ -618,6 +633,9 @@
       ['Due', a.dueDate ? esc(fmtDay(a.dueDate, true)) + (!a.closed && a.dueIn <= 2
         ? ' <span class="due ' + (a.dueIn < 0 ? 'late' : 'soon') + '">(' + (a.dueIn < 0 ? Math.abs(a.dueIn) + 'd overdue' : a.dueIn === 0 ? 'today' : 'in ' + a.dueIn + 'd') + ')</span>' : '')
         : esc(a.dueDateRaw || '—')],
+      ['Ready for QA', a.readiness ? esc(readyLabel(a)) + (a.readyAt ? ' · ' + esc(new Date(a.readyAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })) : '') +
+        (a.readyNote ? '<br><span class="muted">' + esc((a.readyBy ? a.readyBy + ': ' : '') + '“' + a.readyNote + '”') + '</span>' : '') +
+        (safeUrl(a.readySource) ? ' <a href="' + esc(safeUrl(a.readySource)) + '" target="_blank" rel="noopener">See the message ↗</a>' : '') : 'Waiting on dev'],
       ['Ticket', esc(a.ticketNumber || '—')],
       ['Posted', a.postedAt ? esc(new Date(a.postedAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })) : '—'],
       ['Added from', a.source === 'paste' ? 'Pasted by hand' : 'Slack sync']

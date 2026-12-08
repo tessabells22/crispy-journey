@@ -41,6 +41,15 @@ U('15630', 'Joanne', -2, 'Mid', 'Passed - Initial', 'A6 preview OK in Chrome and
 U('15641', 'AJ', 0, 'Night', 'Urgent/High Prio', 'Duplicates still happen when splitting into 3+ packages.');
 U('15655', 'Liza', -3, 'Day', 'Passed - Develop/Deployment', 'Verified on deployment.');
 U('15660', 'Ley', -1, 'Mid', 'Needs Monitoring', 'Rounding fixed for USD; keep an eye on JPY.');
+// Ready-for-QA signals (normally found by the Slack sync).
+const sig = (axoNumber, stage, system, minsAgo, by, note) => ({ axoNumber, stage, system, by, note,
+  ts: (Date.now() / 1000 - minsAgo * 60).toFixed(6), link: 'https://example.slack.com/archives/G-preview/p1' + axoNumber });
+g.applyReadiness_([
+  sig('15672', 'initial', '1006', 20, 'Alfred - NPD', 'ready for testing in 1006.'),
+  sig('15688', 'develop', '8080', 45, 'Matt - NPD in #npd-cloud-testing', 'this is deployed boss @Riza - RnD'),
+  sig('15630', 'develop', '8080', 90, 'Pam - BA', 'Ok to move to Develop'),
+  sig('15611', 'initial', '1003', 3000, 'Alfred - NPD', 'deployed to 1003')
+], [], { silent: true });
 
 http.createServer((req, res) => {
   if (req.method === 'POST' && req.url.startsWith('/rpc/')) {
