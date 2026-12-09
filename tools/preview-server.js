@@ -41,6 +41,8 @@ U('15630', 'Joanne', -2, 'Mid', 'Passed - Initial', 'A6 preview OK in Chrome and
 U('15641', 'AJ', 0, 'Night', 'Urgent/High Prio', 'Duplicates still happen when splitting into 3+ packages.');
 U('15655', 'Liza', -3, 'Day', 'Passed - Develop/Deployment', 'Verified on deployment.');
 U('15660', 'Ley', -1, 'Mid', 'Needs Monitoring', 'Rounding fixed for USD; keep an eye on JPY.');
+g.apiAssignAxo('15611', 'Ley', ['Ley'], '');
+g.apiAssignAxo('15611', 'Carla', ['Tessa'], 'Over to Night shift: retest importer phone on DEV 800 after the 2nd fix.');
 // Ready-for-QA signals (normally found by the Slack sync).
 const sig = (axoNumber, stage, system, minsAgo, by, note) => ({ axoNumber, stage, system, by, note,
   ts: (Date.now() / 1000 - minsAgo * 60).toFixed(6), link: 'https://example.slack.com/archives/G-preview/p1' + axoNumber });

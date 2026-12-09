@@ -65,7 +65,9 @@ channel and the workflow is not changed.
 | `SLACK_USER_TOKEN` | the `xoxp-…` token |
 | `SLACK_CHANNEL_ID` | the channel ID |
 | `SLACK_NOTIFY_WEBHOOK` | optional: Incoming Webhook URL for #endorsement-npd-qa. Each new AXO is posted there (at most 8 per sync; backfills never post). Run `testNewAxoNotification` to check it. |
-| `SLACK_NOTIFY_CHANNEL` | optional, used only without a webhook: channel ID to post to with the user token (needs the `chat:write` user scope). |
+| `SLACK_BOT_TOKEN` | recommended: the app's `xoxb-…` Bot User OAuth Token (bot scope `chat:write`). With `SLACK_NOTIFY_CHANNEL` set, every post about an AXO goes in **one thread per AXO**: the new-AXO post is the parent, and ready-to-test alerts, assign/hand-over notices and QA updates reply under it. AXOs posted earlier by the webhook are found in the channel and replied under. Run `testThreadedPost` to check. The handover stays a top-level post. |
+| `SLACK_NOTIFY_CHANNEL` | channel ID of #endorsement-npd-qa. With `SLACK_BOT_TOKEN`: where threads go. Without it and without a webhook: posts with the user token (needs the `chat:write` user scope). |
+| `THREAD_QA_UPDATES` | optional, `off` stops QA updates being posted in AXO threads (they are only ever posted as thread replies, never top-level). |
 | `SYNC_EVERY_MIN` | optional, default `3`: minutes between Slack syncs. |
 | `SLACK_REPLY_WINDOW_DAYS` | optional, default `3`: how many days back each run re-checks for late "assigned to" replies |
 | `READY_WINDOW_DAYS` | optional, default `14`: how many days of #axo-assignments threads are watched for "ready for testing" replies. Threads are re-read only when they get a new reply. |
@@ -170,3 +172,11 @@ Avoid editing the AXOs and Updates tabs by hand while people are using the app.
 npm test           # parser + backend tests (Node 18+, no installs)
 npm run preview    # http://localhost:8788 with dummy data, nothing saved
 ```
+
+## Assigning an AXO to another QA
+
+In an AXO's panel, **Assign** / **Reassign** next to *QA* opens a list of the QAs tab names.
+Tick one or more; untick yourself to hand it over; untick all to clear it. The current list is in
+the AXOs tab **AssignedQAs** column and every change is a row in the **Assignments** tab, shown in
+the AXO's history. An assigned AXO shows in *My AXOs* only for the people it is assigned to, and
+leaves *Needs a QA*. Newly assigned QAs are @mentioned (QAs tab **SlackId**) in the AXO's thread.
