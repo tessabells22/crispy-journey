@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-09.2';
+var BUILD = '2026-12-09.3';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -29,7 +29,14 @@ var AXO_HEADERS = ['AxoNumber', 'Title', 'Priority', 'Link', 'AdditionalInfo', '
   'DueDate', 'DueDateRaw', 'Client', 'TicketNumber', 'DevAssignees', 'Source', 'SlackTs',
   'PostedAt', 'State', 'ClosedAt', 'CreatedAt', 'UpdatedAt',
   // Ready-for-QA signal (see READY FOR QA below). Readiness is initial|develop|'' .
-  'Readiness', 'ReadySystem', 'ReadyAt', 'ReadyTs', 'ReadySource', 'ReadyBy', 'ReadyNote', 'ThreadReplyTs'];
+  'Readiness', 'ReadySystem', 'ReadyAt', 'ReadyTs', 'ReadySource', 'ReadyBy', 'ReadyNote', 'ThreadReplyTs',
+  // AssignedQAs: JSON list of QA names an AXO is assigned to ('' = nobody, fall back to who updated it).
+  // QaThreadTs: ts of this AXO's parent post in #endorsement-npd-qa; tracker posts reply under it.
+  'AssignedQAs', 'QaThreadTs'];
+
+// One row per assign / hand-over, so the history shows who moved an AXO to whom.
+var ASSIGN_SHEET = 'Assignments';
+var ASSIGN_HEADERS = ['Id', 'AxoNumber', 'By', 'AssignedTo', 'Note', 'CreatedAt'];
 
 var UPDATE_SHEET = 'Updates';
 var UPDATE_HEADERS = ['Id', 'AxoNumber', 'QA', 'ShiftDate', 'Shift', 'Status', 'Notes',
@@ -77,6 +84,7 @@ function setupSheets() {
   sheet_(AXO_SHEET, AXO_HEADERS);
   sheet_(UPDATE_SHEET, UPDATE_HEADERS);
   sheet_(QA_SHEET, QA_HEADERS);
+  sheet_(ASSIGN_SHEET, ASSIGN_HEADERS);
 }
 
 /* ============================================================
@@ -124,6 +132,11 @@ function rowValues_(obj, headers) {
 function nowIso_() { return new Date().toISOString(); }
 
 /* ---------- AXO model <-> row ---------- */
+function jsonList_(v) {
+  if (!v) return [];
+  try { var x = JSON.parse(v); return Array.isArray(x) ? x.map(String) : [String(x)]; } catch (e) { return [String(v)]; }
+}
+
 function axoFromRow_(r) {
   var devs = [];
   try { devs = JSON.parse(r.DevAssignees || '[]'); } catch (e) { devs = r.DevAssignees ? [r.DevAssignees] : []; }
@@ -134,7 +147,8 @@ function axoFromRow_(r) {
     devAssignees: devs, source: r.Source, slackTs: r.SlackTs, postedAt: r.PostedAt,
     state: r.State || 'Active', closedAt: r.ClosedAt, createdAt: r.CreatedAt, updatedAt: r.UpdatedAt,
     readiness: r.Readiness || '', readySystem: r.ReadySystem || '', readyAt: r.ReadyAt || '', readyTs: r.ReadyTs || '',
-    readySource: r.ReadySource || '', readyBy: r.ReadyBy || '', readyNote: r.ReadyNote || '', threadReplyTs: r.ThreadReplyTs || ''
+    readySource: r.ReadySource || '', readyBy: r.ReadyBy || '', readyNote: r.ReadyNote || '', threadReplyTs: r.ThreadReplyTs || '',
+    assignedQas: jsonList_(r.AssignedQAs), qaThreadTs: r.QaThreadTs || ''
   };
 }
 
@@ -147,7 +161,8 @@ function axoToRow_(a) {
     PostedAt: a.postedAt, State: a.state || 'Active', ClosedAt: a.closedAt || '',
     CreatedAt: a.createdAt, UpdatedAt: a.updatedAt,
     Readiness: a.readiness || '', ReadySystem: a.readySystem || '', ReadyAt: a.readyAt || '', ReadyTs: a.readyTs || '',
-    ReadySource: a.readySource || '', ReadyBy: a.readyBy || '', ReadyNote: a.readyNote || '', ThreadReplyTs: a.threadReplyTs || ''
+    ReadySource: a.readySource || '', ReadyBy: a.readyBy || '', ReadyNote: a.readyNote || '', ThreadReplyTs: a.threadReplyTs || '',
+    AssignedQAs: a.assignedQas && a.assignedQas.length ? JSON.stringify(a.assignedQas) : '', QaThreadTs: a.qaThreadTs || ''
   };
 }
 
@@ -172,7 +187,7 @@ function upsertAxos_(incoming, source) {
         var before = axoFromRow_(existingRow);
         var merged = mergeAxo(before, inc);
         merged.state = before.state; merged.closedAt = before.closedAt;
-        READY_KEYS.forEach(function (k) { merged[k] = before[k]; });
+        READY_KEYS.concat(['assignedQas', 'qaThreadTs']).forEach(function (k) { merged[k] = before[k]; });
         merged.source = before.source; merged.createdAt = before.createdAt;
         merged.slackTs = before.slackTs || inc.slackTs || '';
         merged.postedAt = before.postedAt || inc.postedAt || '';
@@ -459,7 +474,7 @@ function applyReadiness_(signals, threadSeen, opts) {
     var trackerUrl = '';
     try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
     posts.slice(0, NOTIFY_MAX).forEach(function (p) {
-      try { postToQaChannel_(readyMessage_(p.row, trackerUrl, p.qas)); }
+      try { postAboutAxo_(p.row, readyMessage_(p.row, trackerUrl, p.qas)); }
       catch (e) {
         setProp_('SLACK_NOTIFY_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
         console.warn('ready notify failed: ' + e.message);
@@ -518,17 +533,27 @@ function onShiftQas_() {
   var on = shiftsOnNow_().map(function (x) { return x.toLowerCase(); });
   var dir = {};
   try { dir = JSON.parse(prop_('SLACK_USER_DIR') || '{}'); } catch (e) {}
-  var sh = sheet_(QA_SHEET, QA_HEADERS), col = QA_HEADERS.indexOf('SlackId') + 1;
   return activeQas_().filter(function (r) {
     return on.indexOf(String(r.Shift || '').trim().toLowerCase()) >= 0;
-  }).map(function (r) {
-    var id = String(r.SlackId || '').trim().replace(/^<@|>$/g, '');
-    if (!id) {
-      id = slackIdForQa_(r.Name, dir);
-      if (id) sh.getRange(r._row, col).setValue(id);
-    }
-    return { name: r.Name, id: id };
-  });
+  }).map(function (r) { return { name: r.Name, id: qaSlackId_(r, dir) }; });
+}
+
+/* A QAs-tab row's Slack ID: the SlackId column, else looked up from Slack
+   names the sync has seen (and saved back to the column). */
+function qaSlackId_(r, dir) {
+  var id = String(r.SlackId || '').trim().replace(/^<@|>$/g, '');
+  if (id) return id;
+  if (!dir) { dir = {}; try { dir = JSON.parse(prop_('SLACK_USER_DIR') || '{}'); } catch (e) {} }
+  id = slackIdForQa_(r.Name, dir);
+  if (id) sheet_(QA_SHEET, QA_HEADERS).getRange(r._row, QA_HEADERS.indexOf('SlackId') + 1).setValue(id);
+  return id;
+}
+
+/* "<@U123>" when the QA's Slack ID is known, else their name. */
+function qaMention_(name) {
+  var r = activeQas_().filter(function (q) { return q.Name === name; })[0];
+  var id = r ? qaSlackId_(r) : '';
+  return /^[UW][A-Z0-9]+$/.test(id) ? '<@' + id + '>' : slackEsc_(name);
 }
 
 function onShiftLine_() {
@@ -666,37 +691,35 @@ function newAxoMessage_(a, trackerUrl, threadUrl) {
   return [head, slackEsc_(a.Title || ''), facts.join(' · '), links.join(' · ')].filter(Boolean).join('\n');
 }
 
+function newAxoText_(r, trackerUrl) {
+  var team = slackTeamUrl_(), src = prop_('SLACK_CHANNEL_ID');
+  var thread = team && src && /^\d+\.\d+$/.test(String(r.SlackTs)) ? team.replace(/\/?$/, '/') + 'archives/' + src + '/p' + String(r.SlackTs).replace('.', '') : '';
+  return newAxoMessage_(r, trackerUrl, thread);
+}
+
 function notifyNewAxos_(numbers) {
-  var hook = prop_('SLACK_NOTIFY_WEBHOOK'), channel = prop_('SLACK_NOTIFY_CHANNEL');
-  if (!numbers || !numbers.length || (!hook && !channel)) return 0;
+  if (!numbers || !numbers.length || !notifyConfigured_()) return 0;
   var want = {}; numbers.forEach(function (n) { want[n] = true; });
   var dayAgo = new Date(Date.now() - 864e5).toISOString();
   var rows = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) {
+    // A ready alert in the same sync may already have posted this AXO's parent.
+    if (threadsOn_() && r.QaThreadTs) return false;
     return want[r.AxoNumber] && String(r.PostedAt || r.CreatedAt) >= dayAgo;
   });
   if (!rows.length) return 0;
   var trackerUrl = '';
   try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
-  var team = slackTeamUrl_(), src = prop_('SLACK_CHANNEL_ID');
-  var texts = rows.slice(0, NOTIFY_MAX).map(function (r) {
-    var thread = team && src && /^\d+\.\d+$/.test(String(r.SlackTs)) ? team.replace(/\/?$/, '/') + 'archives/' + src + '/p' + String(r.SlackTs).replace('.', '') : '';
-    return newAxoMessage_(r, trackerUrl, thread);
-  });
+  var texts = rows.slice(0, NOTIFY_MAX).map(function (r) { return newAxoText_(r, trackerUrl); });
   if (rows.length > NOTIFY_MAX) texts.push('…and ' + (rows.length - NOTIFY_MAX) + ' more new AXOs.' + (trackerUrl ? ' <' + trackerUrl + '|Open the tracker>' : ''));
   var sent = 0;
-  texts.forEach(function (text) {
+  texts.forEach(function (text, i) {
     try {
-      if (hook) {
-        var res = UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ text: text }), muteHttpExceptions: true });
-        if (res.getResponseCode() >= 300) throw new Error('webhook ' + res.getResponseCode() + ' ' + res.getContentText());
-      } else {
-        var r = JSON.parse(UrlFetchApp.fetch('https://slack.com/api/chat.postMessage', {
-          method: 'post', contentType: 'application/json; charset=utf-8', muteHttpExceptions: true,
-          headers: { Authorization: 'Bearer ' + prop_('SLACK_USER_TOKEN') },
-          payload: JSON.stringify({ channel: channel, text: text, unfurl_links: false })
-        }).getContentText());
-        if (!r.ok) throw new Error(r.error);
-      }
+      var r = i < NOTIFY_MAX ? rows[i] : null;
+      if (r && threadsOn_()) {
+        // Becomes the AXO's thread parent: later tracker posts reply under it.
+        var ts = slackPost_(text, '');
+        if (ts) saveQaThreadTs_(r.AxoNumber, ts);
+      } else postToQaChannel_(text);
       sent++;
     } catch (e) {
       setProp_('SLACK_NOTIFY_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
@@ -798,7 +821,36 @@ function handoverMessage_(date, shift) {
   return { text: lines.join('\n'), open: open.length, updated: updated };
 }
 
+/* ---------- posting to #endorsement-npd-qa ----------
+   Two ways to post:
+     • SLACK_BOT_TOKEN (xoxb-…, bot scope chat:write) + SLACK_NOTIFY_CHANNEL:
+       posts as the NPD QA Tracker app and keeps one thread per AXO. The first
+       post about an AXO (the :new: post) is the parent; ready-to-test alerts,
+       assign/hand-over notices and QA updates reply under it. The parent's ts
+       is kept in the AXOs tab, QaThreadTs.
+     • SLACK_NOTIFY_WEBHOOK only (the old setup): every post is top-level,
+       because incoming webhooks can't reply in threads.
+   THREAD_QA_UPDATES=off stops QA updates from being posted. */
+function threadsOn_() { return !!(prop_('SLACK_BOT_TOKEN') && prop_('SLACK_NOTIFY_CHANNEL')); }
+function notifyConfigured_() { return threadsOn_() || !!prop_('SLACK_NOTIFY_WEBHOOK') || !!prop_('SLACK_NOTIFY_CHANNEL'); }
+
+/* chat.postMessage with the bot token. Returns the new message's ts. */
+function slackPost_(text, threadTs) {
+  var payload = { channel: prop_('SLACK_NOTIFY_CHANNEL'), text: text, unfurl_links: false, unfurl_media: false };
+  if (threadTs) payload.thread_ts = threadTs;
+  var r = JSON.parse(UrlFetchApp.fetch('https://slack.com/api/chat.postMessage', {
+    method: 'post', contentType: 'application/json; charset=utf-8', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + prop_('SLACK_BOT_TOKEN') }, payload: JSON.stringify(payload)
+  }).getContentText() || '{}');
+  if (r.ok) return r.ts || (r.message && r.message.ts) || '';
+  if (r.error === 'missing_scope') throw new Error('The Slack bot token cannot post. In api.slack.com/apps > NPD QA Tracker > OAuth & Permissions, add chat:write under Bot Token Scopes, reinstall the app, and paste the Bot User OAuth Token into SLACK_BOT_TOKEN.');
+  if (r.error === 'not_in_channel' || r.error === 'channel_not_found') throw new Error('The NPD QA Tracker app is not in the channel in SLACK_NOTIFY_CHANNEL. In #endorsement-npd-qa type /invite @NPD QA Tracker, and check the channel ID.');
+  if (r.error === 'invalid_auth' || r.error === 'token_revoked' || r.error === 'not_authed') throw new Error('SLACK_BOT_TOKEN is not valid any more. Copy the Bot User OAuth Token again from api.slack.com/apps > NPD QA Tracker > OAuth & Permissions.');
+  throw new Error('Slack error: ' + r.error);
+}
+
 function postToQaChannel_(text) {
+  if (threadsOn_()) { slackPost_(text, ''); return; }
   var hook = prop_('SLACK_NOTIFY_WEBHOOK'), channel = prop_('SLACK_NOTIFY_CHANNEL');
   if (hook) {
     var res = UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ text: text, unfurl_links: false }), muteHttpExceptions: true });
@@ -809,7 +861,7 @@ function postToQaChannel_(text) {
       throw new Error('Slack refused the webhook (' + body + '). In api.slack.com/apps > NPD QA Tracker > Incoming Webhooks, add a new webhook for #endorsement-npd-qa and paste it into Script Properties as SLACK_NOTIFY_WEBHOOK.');
     throw new Error('Slack answered ' + code + ' ' + body);
   }
-  if (!channel) throw new Error('Posting to Slack is not set up. Add SLACK_NOTIFY_WEBHOOK (an Incoming Webhook for #endorsement-npd-qa) in Script Properties.');
+  if (!channel) throw new Error('Posting to Slack is not set up. Add SLACK_BOT_TOKEN and SLACK_NOTIFY_CHANNEL (or SLACK_NOTIFY_WEBHOOK) in Script Properties.');
   var r = JSON.parse(UrlFetchApp.fetch('https://slack.com/api/chat.postMessage', {
     method: 'post', contentType: 'application/json; charset=utf-8', muteHttpExceptions: true,
     headers: { Authorization: 'Bearer ' + prop_('SLACK_USER_TOKEN') },
@@ -819,6 +871,82 @@ function postToQaChannel_(text) {
   if (r.error === 'missing_scope') throw new Error('The Slack token cannot post. In api.slack.com/apps > NPD QA Tracker > OAuth & Permissions, add chat:write under User Token Scopes, reinstall the app, and paste the new token into SLACK_USER_TOKEN.');
   if (r.error === 'channel_not_found' || r.error === 'not_in_channel') throw new Error('The Slack token cannot see the channel in SLACK_NOTIFY_CHANNEL. Check the channel ID and that the token owner is a member.');
   throw new Error('Slack error: ' + r.error);
+}
+
+function saveQaThreadTs_(axoNumber, ts) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var row = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return r.AxoNumber === String(axoNumber); })[0];
+    if (row) sheet_(AXO_SHEET, AXO_HEADERS).getRange(row._row, AXO_HEADERS.indexOf('QaThreadTs') + 1).setValue(String(ts));
+  } finally { lock.releaseLock(); }
+}
+
+/* AXOs posted before threads were turned on already have a :new: post in the
+   channel (from the webhook). Find it so replies go under it instead of a
+   second parent. Reads the channel with the user token; cached for 30 min.
+   Any failure (scope, rate limit) just means a fresh parent is posted. */
+var PARENT_SCAN_DAYS = 45;
+function existingParents_() {
+  var cache = CacheService.getScriptCache(), hit = cache.get('qa_parents');
+  if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  var map = {}, cursor = '', oldest = String(Math.floor(Date.now() / 1000 - PARENT_SCAN_DAYS * 86400));
+  try {
+    for (var page = 0; page < 10; page++) {
+      var res = slackApi_('conversations.history', { channel: prop_('SLACK_NOTIFY_CHANNEL'), oldest: oldest, limit: 200, cursor: cursor });
+      (res.messages || []).forEach(function (m) {
+        var hit = /^:new: \*New AXO (\d{3,})\*/.exec(String(m.text || ''));
+        if (hit && (m.bot_id || m.subtype === 'bot_message') && !map[hit[1]]) map[hit[1]] = m.ts; // newest wins
+      });
+      cursor = res.response_metadata && res.response_metadata.next_cursor;
+      if (!cursor) break;
+    }
+  } catch (e) { console.warn('parent scan: ' + e.message); }
+  cache.put('qa_parents', JSON.stringify(map), 1800);
+  return map;
+}
+
+/* The ts to reply under for this AXO row, posting a parent if there is none. */
+function qaThreadFor_(r) {
+  if (/^\d+\.\d+$/.test(String(r.QaThreadTs || ''))) return String(r.QaThreadTs);
+  var ts = existingParents_()[r.AxoNumber];
+  if (!ts) {
+    var trackerUrl = ''; try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
+    ts = slackPost_(newAxoText_(r, trackerUrl), '');
+  }
+  if (ts) { r.QaThreadTs = ts; saveQaThreadTs_(r.AxoNumber, ts); }
+  return ts;
+}
+
+/* Post about one AXO: a reply in its thread when threads are on, else top-level. */
+function postAboutAxo_(r, text) {
+  if (!threadsOn_()) { postToQaChannel_(text); return; }
+  slackPost_(text, qaThreadFor_(r));
+}
+
+/* Same, for calls from the web app: a Slack problem never fails the save. */
+function postAboutAxoSafe_(axoNumber, text) {
+  if (!notifyConfigured_()) return '';
+  try {
+    var r = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (x) { return x.AxoNumber === String(axoNumber); })[0];
+    if (r) postAboutAxo_(r, text);
+    return '';
+  } catch (e) {
+    setProp_('SLACK_NOTIFY_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
+    console.warn('slack post failed: ' + e.message);
+    return e.message;
+  }
+}
+
+/* Run from the editor after setting SLACK_BOT_TOKEN: posts a test reply in
+   the newest AXO's thread (finding or creating the parent). */
+function testThreadedPost() {
+  if (!threadsOn_()) throw new Error('Set SLACK_BOT_TOKEN and SLACK_NOTIFY_CHANNEL in Script Properties first.');
+  var rows = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return (r.State || 'Active') !== 'Closed'; });
+  if (!rows.length) throw new Error('No active AXOs.');
+  rows.sort(function (a, b) { return String(b.PostedAt || b.CreatedAt).localeCompare(String(a.PostedAt || a.CreatedAt)); });
+  postAboutAxo_(rows[0], '(test) Tracker posts about AXO ' + slackEsc_(rows[0].AxoNumber) + ' will show up in this thread.');
+  console.log('Posted a test reply under AXO ' + rows[0].AxoNumber + ' (thread ts ' + rows[0].QaThreadTs + ')');
 }
 
 function handoverKey_(date, shift) { return 'HANDOVER_POSTED_' + date + '_' + shift; }
@@ -1044,6 +1172,8 @@ function apiBootstrap() {
     build: BUILD,
     axos: readRows_(AXO_SHEET, AXO_HEADERS).map(axoFromRow_),
     updates: readRows_(UPDATE_SHEET, UPDATE_HEADERS).map(updateFromRow_),
+    assignments: readRows_(ASSIGN_SHEET, ASSIGN_HEADERS).map(assignmentFromRow_),
+    slackThreads: threadsOn_(),
     qas: activeQas_().map(function (r) { return r.Name; }),
     // Each QA's usual shift (QAs tab, Shift column), used to pre-fill the update form.
     qaShifts: activeQas_().reduce(function (m, r) {
@@ -1124,17 +1254,37 @@ function apiAddUpdate(update) {
   try {
     var axo = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return r.AxoNumber === u.axoNumber; })[0];
     if (!axo) throw new Error('AXO ' + u.axoNumber + ' is not in the tracker.');
+    var closes = false;
     var sh = sheet_(UPDATE_SHEET, UPDATE_HEADERS);
     var now = nowIso_();
     var id = Utilities.getUuid();
     sh.getRange(sh.getLastRow() + 1, 1, 1, UPDATE_HEADERS.length)
       .setNumberFormat('@')
       .setValues([rowValues_(updateToRow_(id, u, now, now), UPDATE_HEADERS)]);
-    if (closesAxo(axo.Title, u.status)) setAxoState_(u.axoNumber, 'Closed');
+    closes = closesAxo(axo.Title, u.status);
+    if (closes) setAxoState_(u.axoNumber, 'Closed');
   } finally {
     lock.releaseLock();
   }
+  // Only as thread replies: top-level posts for every update would flood the channel.
+  if (threadsOn_() && String(prop_('THREAD_QA_UPDATES')).toLowerCase() !== 'off') {
+    var warn = postAboutAxoSafe_(u.axoNumber, qaUpdateMessage_(u, closes));
+    var out = apiBootstrap(); if (warn) out.slackWarning = warn; return out;
+  }
   return apiBootstrap();
+}
+
+function qaUpdateMessage_(u, closes) {
+  var icon = /^Passed/.test(u.status) ? ':white_check_mark:' : /^Failed/.test(u.status) ? ':x:' :
+    u.status === 'Blocked' || u.status === 'Urgent/High Prio' ? ':warning:' : ':memo:';
+  var note = String(u.notes || '').trim();
+  if (note.length > 600) note = note.slice(0, 600) + '…';
+  var lines = [icon + ' *' + slackEsc_(u.status) + '* · ' + slackEsc_(u.qa) + ' · ' + slackEsc_(fmtDay_(u.shiftDate)) + ' ' + slackEsc_(u.shift) + ' shift'];
+  if (note) lines.push('> ' + slackEsc_(note).replace(/\n/g, '\n> '));
+  var links = (u.files || []).map(function (f) { return '<' + f.url + '|' + slackEsc_(f.name || 'Test file').replace(/[|<>]/g, '') + '>'; });
+  if (links.length) lines.push(links.join(' · '));
+  if (closes) lines.push('_AXO closed in the tracker._');
+  return lines.join('\n');
 }
 
 function apiEditUpdate(id, update) {
@@ -1172,4 +1322,61 @@ function apiSetAxoState(axoNumber, state) {
   lock.waitLock(30000);
   try { setAxoState_(String(axoNumber), state); } finally { lock.releaseLock(); }
   return apiBootstrap();
+}
+
+/* ---------- assign / hand over ----------
+   A QA sets who an AXO is assigned to (any QAs-tab names, or nobody). The
+   AXO's AssignedQAs holds the current list; each change is a row in the
+   Assignments tab so the history shows who moved it to whom. Newly added
+   QAs are @mentioned in the AXO's thread in #endorsement-npd-qa. */
+function assignmentFromRow_(r) {
+  return { id: r.Id, axoNumber: r.AxoNumber, by: r.By, assignedTo: jsonList_(r.AssignedTo), note: r.Note, createdAt: r.CreatedAt };
+}
+
+function apiAssignAxo(axoNumber, by, names, note) {
+  axoNumber = String(axoNumber || '').trim();
+  by = String(by || '').trim();
+  note = String(note || '').trim().slice(0, 2000);
+  var roster = activeQas_().map(function (r) { return r.Name; });
+  if (!by) throw new Error('Pick your name first.');
+  var want = [];
+  (Array.isArray(names) ? names : []).forEach(function (n) {
+    n = String(n || '').trim();
+    if (roster.indexOf(n) < 0) throw new Error(n + ' is not on the QAs tab.');
+    if (want.indexOf(n) < 0) want.push(n);
+  });
+  var before = [], added = [];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var row = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return r.AxoNumber === axoNumber; })[0];
+    if (!row) throw new Error('AXO ' + axoNumber + ' is not in the tracker.');
+    before = jsonList_(row.AssignedQAs);
+    if (before.join('|') === want.join('|') && !note) return apiBootstrap();
+    added = want.filter(function (n) { return before.indexOf(n) < 0; });
+    var now = nowIso_(), sh = sheet_(AXO_SHEET, AXO_HEADERS);
+    sh.getRange(row._row, AXO_HEADERS.indexOf('AssignedQAs') + 1).setValue(want.length ? JSON.stringify(want) : '');
+    sh.getRange(row._row, AXO_HEADERS.indexOf('UpdatedAt') + 1).setValue(now);
+    var ash = sheet_(ASSIGN_SHEET, ASSIGN_HEADERS);
+    ash.getRange(ash.getLastRow() + 1, 1, 1, ASSIGN_HEADERS.length).setNumberFormat('@').setValues([rowValues_({
+      Id: Utilities.getUuid(), AxoNumber: axoNumber, By: by, AssignedTo: JSON.stringify(want), Note: note, CreatedAt: now
+    }, ASSIGN_HEADERS)]);
+  } finally {
+    lock.releaseLock();
+  }
+  var warn = postAboutAxoSafe_(axoNumber, assignMessage_(axoNumber, by, before, want, added, note));
+  var out = apiBootstrap(); if (warn) out.slackWarning = warn;
+  return out;
+}
+
+function assignMessage_(axoNumber, by, before, want, added, note) {
+  var head;
+  if (!want.length) head = ':busts_in_silhouette: *AXO ' + slackEsc_(axoNumber) + '* is no longer assigned (cleared by ' + slackEsc_(by) + ')';
+  else {
+    var who = want.map(function (n) { return added.indexOf(n) >= 0 ? qaMention_(n) : slackEsc_(n); }).join(', ');
+    var handed = before.length && !want.some(function (n) { return before.indexOf(n) >= 0; });
+    head = ':busts_in_silhouette: *AXO ' + slackEsc_(axoNumber) + '* ' + (handed ? 'handed over to ' : 'assigned to ') + who +
+      ' by ' + slackEsc_(by) + (handed ? ' (was ' + slackEsc_(before.join(', ')) + ')' : '');
+  }
+  return [head, note ? '> ' + slackEsc_(note).replace(/\n/g, '\n> ') : ''].filter(Boolean).join('\n');
 }

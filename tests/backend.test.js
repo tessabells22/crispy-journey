@@ -413,4 +413,116 @@ t('shift hours: Day 5-14, Mid 13-22, Night 22-7 Manila, overlaps list both', () 
   assert.deepStrictEqual(at(22), ['Night']);
 });
 
+/* Threads in #endorsement-npd-qa (bot token) */
+function threadFake(posts, history, replies, qaHistory = []) {
+  const base = readyFake([], history, replies);
+  let n = 0;
+  return (url, o) => {
+    if (/chat.postMessage/.test(url)) {
+      const p = JSON.parse(o.payload);
+      p.auth = o.headers.Authorization;
+      p.ts = '1765000000.' + String(++n).padStart(6, '0');
+      posts.push(p);
+      return { body: { ok: true, ts: p.ts } };
+    }
+    if (/hooks.slack.com/.test(url)) throw new Error('webhook must not be used when threads are on');
+    const u = new URL(url);
+    if (/conversations.history/.test(url) && u.searchParams.get('channel') === 'CQA') return { body: { ok: true, messages: qaHistory } };
+    return base(url, o);
+  };
+}
+const threadProps = (extra = {}) => Object.assign({ SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_BOT_TOKEN: 'xoxb-1', SLACK_NOTIFY_CHANNEL: 'CQA', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' }, extra);
+
+t('threads: new AXO post is the parent; ready alert, QA update and assignment reply under it', () => {
+  const g = loadGas({ props: threadProps() });
+  g.ctx.setupSheets();
+  g.ss.getSheetByName('QAs').getRange(2, 1, 2, 4).setValues([['Norma', 'TRUE', 'Day', 'UNORMA'], ['Glenn', 'TRUE', 'Night', '']]);
+  const posts = [], parent = ts(5);
+  const replies = { [parent]: [{ ts: ts(2), user: 'U2', text: 'ready for testing in 1003' }] };
+  const history = [{ ts: parent, text: post(16600), reply_count: 1, latest_reply: replies[parent][0].ts }];
+  g.setFetch(threadFake(posts, () => history, replies));
+  g.ctx.syncSlack();
+  assert.strictEqual(posts.length, 2, JSON.stringify(posts));
+  assert.ok(/New AXO 16600/.test(posts[0].text) && !posts[0].thread_ts && posts[0].auth === 'Bearer xoxb-1' && posts[0].channel === 'CQA');
+  assert.ok(/is ready for Initial testing/.test(posts[1].text) && posts[1].thread_ts === posts[0].ts);
+  let a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16600');
+  assert.strictEqual(a.qaThreadTs, posts[0].ts);
+
+  g.ctx.apiAddUpdate({ axoNumber: '16600', qa: 'Glenn', shiftDate: '2026-12-09', shift: 'Night', status: 'Failed - Initial', notes: 'Save button 500s\nsee video', files: [{ name: 'Video', url: 'https://drive.google.com/v' }] });
+  const up = posts[2];
+  assert.strictEqual(up.thread_ts, posts[0].ts);
+  assert.ok(/:x: \*Failed - Initial\* · Glenn · Dec 9 Night shift/.test(up.text) && /> Save button 500s\n> see video/.test(up.text) && /<https:\/\/drive.google.com\/v\|Video>/.test(up.text), up.text);
+
+  const d = plain(g.ctx.apiAssignAxo('16600', 'Glenn', ['Norma'], 'Please retest on Day shift'));
+  const as = posts[3];
+  assert.strictEqual(as.thread_ts, posts[0].ts);
+  assert.ok(/AXO 16600\* assigned to <@UNORMA> by Glenn/.test(as.text) && /> Please retest/.test(as.text), as.text);
+  assert.deepStrictEqual(d.axos.find((x) => x.axoNumber === '16600').assignedQas, ['Norma']);
+  assert.strictEqual(d.assignments.length, 1);
+  assert.deepStrictEqual(d.assignments[0].assignedTo, ['Norma']);
+  assert.strictEqual(d.assignments[0].by, 'Glenn');
+
+  // Hand-over: replaces Norma with Glenn; only the new person is mentioned.
+  g.ctx.apiAssignAxo('16600', 'Norma', ['Glenn'], '');
+  assert.ok(/handed over to Glenn by Norma \(was Norma\)/.test(posts[4].text), posts[4].text);
+  // Sync later must not wipe the assignment or thread.
+  g.props.SLACK_LAST_SYNC = ''; history[0].text = post(16600, '\n*Additional Info*\nmore');
+  g.ctx.syncSlack();
+  a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16600');
+  assert.deepStrictEqual(a.assignedQas, ['Glenn']); assert.strictEqual(a.qaThreadTs, posts[0].ts);
+  // Clearing.
+  g.ctx.apiAssignAxo('16600', 'Glenn', [], '');
+  assert.ok(/no longer assigned/.test(posts[posts.length - 1].text));
+  assert.deepStrictEqual(plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16600').assignedQas, []);
+});
+
+t('threads: an AXO posted earlier by the webhook replies under that post, else gets a new parent', () => {
+  const g = loadGas({ props: threadProps() });
+  addAxo(g, post(16700)); addAxo(g, post(16701));
+  const posts = [];
+  g.setFetch(threadFake(posts, () => [], {}, [
+    { ts: '1764000000.000100', bot_id: 'B1', text: ':new: *New AXO 16700* · HIGH\nThing' },
+    { ts: '1764000000.000200', user: 'U9', text: ':new: *New AXO 16701* typed by a person' }]));
+  g.ctx.apiAddUpdate({ axoNumber: '16700', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'In Progress', notes: '' });
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(posts[0].thread_ts, '1764000000.000100');
+  g.ctx.apiAddUpdate({ axoNumber: '16701', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'In Progress', notes: '' });
+  assert.strictEqual(posts.length, 3);
+  assert.ok(/New AXO 16701/.test(posts[1].text) && !posts[1].thread_ts);
+  assert.strictEqual(posts[2].thread_ts, posts[1].ts);
+  g.ctx.apiAddUpdate({ axoNumber: '16701', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'Passed - Initial', notes: '' });
+  assert.strictEqual(posts.length, 4); assert.strictEqual(posts[3].thread_ts, posts[1].ts);
+});
+
+t('threads: QA updates are not posted with only a webhook or with THREAD_QA_UPDATES=off; Slack errors never fail a save', () => {
+  const hook = loadGas({ props: { SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X' } });
+  let calls = 0; hook.setFetch(() => { calls++; return { code: 200, body: 'ok' }; });
+  addAxo(hook, post(16800));
+  hook.ctx.apiAddUpdate({ axoNumber: '16800', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'In Progress', notes: '' });
+  assert.strictEqual(calls, 0);
+  const off = loadGas({ props: threadProps({ THREAD_QA_UPDATES: 'off' }) });
+  const posts = []; off.setFetch(threadFake(posts, () => [], {}));
+  addAxo(off, post(16801));
+  off.ctx.apiAddUpdate({ axoNumber: '16801', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'In Progress', notes: '' });
+  assert.strictEqual(posts.length, 0);
+  const bad = loadGas({ props: threadProps() });
+  bad.setFetch((url) => /chat.postMessage/.test(url) ? { body: { ok: false, error: 'not_in_channel' } } : { body: { ok: true, messages: [] } });
+  addAxo(bad, post(16802));
+  const d = plain(bad.ctx.apiAddUpdate({ axoNumber: '16802', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'In Progress', notes: '' }));
+  assert.strictEqual(d.updates.length, 1);
+  assert.ok(/invite @NPD QA Tracker/.test(d.slackWarning));
+});
+
+t('assign: only QAs-tab names, needs who is assigning', () => {
+  const g = loadGas();
+  g.ctx.setupSheets();
+  g.ss.getSheetByName('QAs').getRange(2, 1, 2, 2).setValues([['Norma', 'TRUE'], ['Old', 'FALSE']]);
+  addAxo(g, post(16900));
+  assert.throws(() => g.ctx.apiAssignAxo('16900', '', ['Norma']), /Pick your name/);
+  assert.throws(() => g.ctx.apiAssignAxo('16900', 'Norma', ['Old']), /not on the QAs tab/);
+  assert.throws(() => g.ctx.apiAssignAxo('99999', 'Norma', ['Norma']), /not in the tracker/);
+  const d = plain(g.ctx.apiAssignAxo('16900', 'Norma', ['Norma', 'Norma']));
+  assert.deepStrictEqual(d.axos[0].assignedQas, ['Norma']);
+});
+
 console.log(n + ' tests passed');

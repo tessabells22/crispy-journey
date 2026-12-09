@@ -23,8 +23,8 @@
 
   var QUEUES = [
     { key: 'ready', label: 'Ready to test', color: 'var(--ok)', test: function (a) { return a.readyNow; } },
-    { key: 'needs', label: 'Needs a QA', color: 'var(--orange)', test: function (a) { return !a.closed && !a.latest; } },
-    { key: 'mine', label: 'My AXOs', color: 'var(--brand)', test: function (a) { return !a.closed && a.qas.indexOf(me()) >= 0; } },
+    { key: 'needs', label: 'Needs a QA', color: 'var(--orange)', test: function (a) { return !a.closed && !a.latest && !a.assigned.length; } },
+    { key: 'mine', label: 'My AXOs', color: 'var(--brand)', test: function (a) { return !a.closed && a.owners.indexOf(me()) >= 0; } },
     { key: 'due', label: 'Due in 2 days', color: 'var(--warn)', alert: true, test: function (a) { return !a.closed && a.dueIn !== null && a.dueIn <= 2; } },
     { key: 'attention', label: 'Blocked or failing', color: 'var(--bad)', alert: true, test: function (a) { return !a.closed && (a.status === 'Blocked' || a.status === 'Urgent/High Prio' || /^Failed/.test(a.status)); } },
     { key: 'stale', label: 'Going stale', color: 'var(--faint)', test: function (a) { return a.stale; } },
@@ -154,6 +154,8 @@
     var byNum = {};
     S.data.axos.forEach(function (a) { byNum[a.axoNumber] = Object.assign({}, a, { updates: [], qas: [] }); });
     S.data.updates.forEach(function (u) { if (byNum[u.axoNumber]) byNum[u.axoNumber].updates.push(u); });
+    Object.keys(byNum).forEach(function (k) { byNum[k].assignments = []; });
+    (S.data.assignments || []).forEach(function (x) { if (byNum[x.axoNumber]) byNum[x.axoNumber].assignments.push(x); });
     var today = manilaNow().date;
     Object.keys(byNum).forEach(function (k) {
       var a = byNum[k];
@@ -165,6 +167,10 @@
       a.status = a.latest ? a.latest.status : '';
       var seen = {};
       a.updates.slice().reverse().forEach(function (u) { if (u.qa && !seen[u.qa]) { seen[u.qa] = 1; a.qas.push(u.qa); } });
+      a.assignments.sort(function (x, y) { return (y.createdAt || '').localeCompare(x.createdAt || ''); });
+      // Who owns it now: the QAs it is assigned to, else everyone who updated it.
+      a.assigned = a.assignedQas || [];
+      a.owners = a.assigned.length ? a.assigned.slice() : a.qas.slice();
       a.prio = prioClass(a.priority);
       a.closed = a.state === 'Closed';
       a.dueIn = a.dueDate ? Math.round((new Date(a.dueDate + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 864e5) : null;
@@ -231,7 +237,7 @@
     }).join('');
 
     var per = {};
-    all().forEach(function (a) { a.qas.forEach(function (q) { per[q] = per[q] || { act: 0, tot: 0 }; per[q].tot++; if (!a.closed) per[q].act++; }); });
+    all().forEach(function (a) { a.owners.forEach(function (q) { per[q] = per[q] || { act: 0, tot: 0 }; per[q].tot++; if (!a.closed) per[q].act++; }); });
     S.data.qas.forEach(function (q) { per[q] = per[q] || { act: 0, tot: 0 }; });
     var names = Object.keys(per).sort(function (x, y) { return per[y].act - per[x].act || per[y].tot - per[x].tot || x.localeCompare(y); });
     $('team').innerHTML = names.length ? names.map(function (n) {
@@ -258,11 +264,11 @@
     var qd = queueDef(S.queue);
     var list = all().filter(function (a) {
       if (!qd.test(a)) return false;
-      if (S.qa && a.qas.indexOf(S.qa) < 0) return false;
+      if (S.qa && a.owners.indexOf(S.qa) < 0) return false;
       if (prio && (prio === '(none)' ? a.prio !== '' : a.prio !== prio)) return false;
       if (client && a.client !== client) return false;
       if (q) {
-        var hay = [a.axoNumber, a.title, a.client, a.ticketNumber, a.raisedBy, a.devAssignees.join(' '), a.qas.join(' ')].join(' ').toLowerCase();
+        var hay = [a.axoNumber, a.title, a.client, a.ticketNumber, a.raisedBy, a.devAssignees.join(' '), a.qas.concat(a.assigned).join(' ')].join(' ').toLowerCase();
         if (hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -332,6 +338,7 @@
         if (a.client) meta.push('<span class="tag client">' + esc(a.client) + '</span>');
         if (a.ticketNumber) meta.push('<span><span class="k">Ticket</span> ' + esc(a.ticketNumber) + '</span>');
         meta.push('<span><span class="k">Dev</span> ' + (a.devAssignees.length ? esc(a.devAssignees.join(', ')) : 'not assigned') + '</span>');
+        if (a.assigned.length) meta.push('<span><span class="k">QA</span> ' + esc(a.assigned.join(', ')) + '</span>');
         var dh = dueHtml(a); if (dh) meta.push(dh);
         if (a.stale) meta.push('<span class="stale" title="Last update ' + esc(fmtDay(a.latest.shiftDate) + ' ' + a.latest.shift) + '">No update in ' + (a.shiftsSince - 1) + ' shifts</span>');
         var sl = slackLink(a);
@@ -341,7 +348,7 @@
           statusPill(a.status) + readyTag(a) + (a.closed ? '<span class="tag closed">Closed</span>' : '') + '</div>' +
           '<div class="c-title">' + esc(a.title || '(no title)') + '</div>' +
           '<div class="c-meta">' + meta.join('') + '</div>' +
-          '<div class="c-side">' + (a.qas.length ? '<span class="avs">' + a.qas.slice(0, 5).map(function (q) { return avatar(q); }).join('') + '</span>' : '') +
+          '<div class="c-side">' + (a.owners.length ? '<span class="avs"' + (a.assigned.length ? ' title="Assigned to ' + esc(a.assigned.join(', ')) + '"' : '') + '>' + a.owners.slice(0, 5).map(function (q) { return avatar(q); }).join('') + '</span>' : '') +
           trail(a) + '<span class="c-acts">' + (sl ? '<a class="icon-btn" href="' + esc(sl) + '" target="_blank" rel="noopener" title="Open the Slack thread" aria-label="Open the Slack thread for AXO ' + esc(a.axoNumber) + '">' + SLACK_ICON + '</a>' : '') +
           '<button class="upd-btn" type="button" data-update="' + esc(a.axoNumber) + '">Update</button></span></div>' + note + '</article>';
       }).join('');
@@ -421,7 +428,7 @@
     var per = {};
     function row(n) { return per[n] = per[n] || { name: n, active: 0, axos: {}, updates: 0, Day: 0, Mid: 0, Night: 0, pass: 0, fail: 0, flag: 0, last: '' }; }
     S.data.qas.forEach(row);
-    axos.forEach(function (a) { if (!a.closed) a.qas.forEach(function (q) { row(q).active++; }); });
+    axos.forEach(function (a) { if (!a.closed) a.owners.forEach(function (q) { row(q).active++; }); });
     ups.forEach(function (u) {
       var p = row(u.qa || '(no name)');
       p.updates++; p.axos[u.axoNumber] = 1; if (p[u.shift] != null) p[u.shift]++;
@@ -588,6 +595,39 @@
     $('c-links').appendChild(div);
   }
 
+  function assignEventHtml(x) {
+    var who = x.assignedTo.length ? x.assignedTo.join(', ') : '';
+    return '<li class="ev asg">' + avatar(x.by) + '<div class="ev-meta"><b>' + esc(x.by) + '</b>' +
+      '<span class="tag asg">' + (who ? 'Assigned to ' + esc(who) : 'Cleared the assignment') + '</span></div>' +
+      (fmtStamp(x.createdAt) ? '<span class="ev-time">' + esc(fmtStamp(x.createdAt)) + '</span>' : '') +
+      (x.note ? '<p>' + esc(x.note) + '</p>' : '') + '</li>';
+  }
+
+  /* ---------- assign / hand over ---------- */
+  function openAssign(a) {
+    S.assignFor = a.axoNumber;
+    $('as-title').textContent = 'Assign AXO ' + a.axoNumber;
+    $('as-sub').textContent = a.title || '';
+    var cur = a.assigned.length ? a.assigned : [];
+    $('as-qas').innerHTML = S.data.qas.map(function (n) {
+      return '<label><input type="checkbox" value="' + esc(n) + '"' + (cur.indexOf(n) >= 0 ? ' checked' : '') + '><span>' + avatar(n, 'sm') + esc(n) + (n === me() ? ' (you)' : '') + '</span></label>';
+    }).join('');
+    $('as-note').value = ''; $('as-err').hidden = true;
+    $('as-save').disabled = false; $('as-save').textContent = 'Save';
+    $('as-slack').hidden = !S.data.slackThreads;
+    $('as-dlg').showModal();
+  }
+  function saveAssign() {
+    var names = [].map.call(document.querySelectorAll('#as-qas input:checked'), function (i) { return i.value; });
+    var btn = $('as-save'), err = $('as-err'), num = S.assignFor;
+    btn.disabled = true; btn.textContent = 'Saving…'; err.hidden = true;
+    call('apiAssignAxo', num, me(), names, $('as-note').value).then(function (d) {
+      $('as-dlg').close(); S.data = d; render();
+      toast(names.length ? 'AXO ' + num + ' assigned to ' + names.join(', ') + '.' : 'Assignment cleared on AXO ' + num + '.');
+      if (d.slackWarning) toast('Saved, but Slack did not get it: ' + d.slackWarning, true);
+    }, function (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; btn.textContent = 'Try again'; });
+  }
+
   function renderDetail() {
     var el = $('detail'), shell = $('shell');
     var a = S.byNum[S.open];
@@ -610,11 +650,22 @@
     var link = safeUrl(a.link), slack = slackLink(a);
     var people = [];
     people.push('<span>Dev <b>' + (a.devAssignees.length ? esc(a.devAssignees.join(', ')) : 'not assigned') + '</b></span>');
+    people.push('<span>QA <b>' + (a.assigned.length ? esc(a.assigned.join(', ')) : 'not assigned') + '</b>' +
+      (a.closed ? '' : ' <button class="linkish" type="button" id="d-assign">' + (a.assigned.length ? 'Reassign' : 'Assign') + '</button>') + '</span>');
     if (a.raisedBy) people.push('<span>Raised by <b>' + esc(a.raisedBy) + '</b></span>');
     if (a.client) people.push('<span>Client <b>' + esc(a.client) + '</b></span>');
 
     var m = me();
-    var tl = a.updates.length ? a.updates.map(function (u) {
+    // Assign / hand-over events sit among the updates by when they happened.
+    var events = [], pend = a.assignments.slice();
+    a.updates.forEach(function (u) {
+      while (pend.length && (pend[0].createdAt || '') > (u.createdAt || '')) events.push({ asg: pend.shift() });
+      events.push({ up: u });
+    });
+    pend.forEach(function (x) { events.push({ asg: x }); });
+    var tl = events.length ? events.map(function (ev) {
+      if (ev.asg) return assignEventHtml(ev.asg);
+      var u = ev.up;
       var links = (u.files || []).map(function (f) {
         var url = safeUrl(f.url);
         return url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(f.name || url) + '</a>' : '';
@@ -652,7 +703,7 @@
       '<h2>' + esc(a.title || '(no title)') + '</h2><div class="d-people">' + people.join('') + '</div></div>' +
       '<div class="d-body">' +
       '<section id="c-slot">' + (m ? '' : '<div class="tip">Pick your name at the top right to add an update.</div>') + '</section>' +
-      '<section><h3>History · ' + a.updates.length + ' update' + (a.updates.length === 1 ? '' : 's') + '</h3>' +
+      '<section><h3>History · ' + a.updates.length + ' update' + (a.updates.length === 1 ? '' : 's') + (a.assignments.length ? ' · ' + a.assignments.length + ' assignment' + (a.assignments.length === 1 ? '' : 's') : '') + '</h3>' +
       (tl ? '<ol class="timeline">' + tl + '</ol>' : '<div class="tl-empty">No QA updates yet.</div>') + '</section>' +
       '<section><h3>Details</h3><dl class="facts">' + facts.map(function (f) { return '<dt>' + f[0] + '</dt><dd>' + f[1] + '</dd>'; }).join('') + '</dl></section>' +
       (a.additionalInfo ? '<section><h3>Additional info</h3><div class="info-box">' + esc(a.additionalInfo) + '</div></section>' : '') +
@@ -705,6 +756,7 @@
       S.data = d; S.editId = ''; S.composerFor = ''; S.dirty = false;
       render();
       toast(editing ? 'Update saved.' : 'Update added to AXO ' + payload.axoNumber + '.');
+      if (d.slackWarning) toast('Saved, but Slack did not get it: ' + d.slackWarning, true);
     }, function (e) { err.textContent = e.message; err.hidden = false; btn.disabled = false; });
   }
 
@@ -846,6 +898,7 @@
     $('detail').onclick = function (e) {
       var a = S.byNum[S.open]; if (!a) return;
       if (e.target.closest('#d-close')) { closeDetail(); return; }
+      if (e.target.closest('#d-assign')) { if (requireMe()) openAssign(a); return; }
       if (e.target.closest('#d-toggle')) {
         if (!requireMe()) return;
         var b = e.target.closest('#d-toggle'); b.disabled = true;
@@ -875,6 +928,8 @@
       $('pick-dlg').close(); openDetail(m[0], true);
     });
     $('pick-cancel').onclick = function () { $('pick-dlg').close(); };
+    $('as-cancel').onclick = function () { $('as-dlg').close(); };
+    $('as-save').onclick = saveAssign;
 
     // New AXOs arrive from Slack: refresh every 2 minutes while the tab is visible.
     setInterval(function () {

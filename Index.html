@@ -126,13 +126,32 @@
     </form>
   </dialog>
 
+  <!-- Assign / hand over an AXO to other QAs -->
+  <dialog id="as-dlg">
+    <div class="dlg-head"><h2 id="as-title">Assign AXO</h2><p id="as-sub"></p></div>
+    <div class="dlg-body">
+      <div class="lbl">Assigned to</div>
+      <div class="as-qas" id="as-qas"></div>
+      <p class="muted as-hint">Untick yourself and tick someone else to hand it over. Untick everyone to clear it.</p>
+      <div class="lbl" style="margin-top:12px">Note for them (optional)</div>
+      <textarea id="as-note" class="as-note" placeholder="What's left to test, which system, anything they should know"></textarea>
+      <p class="muted as-hint" id="as-slack" hidden>Anyone newly assigned is @mentioned in the AXO's thread in #endorsement-npd-qa.</p>
+      <div class="err" id="as-err" hidden style="margin-top:10px"></div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" type="button" id="as-cancel">Cancel</button>
+      <button class="btn btn-primary" type="button" id="as-save">Save</button>
+    </div>
+  </dialog>
+
   <!-- How to use -->
   <dialog id="help-dlg">
     <div class="dlg-head"><h2>How to use</h2><p>AXOs come in from #axo-assignments on their own. You only add your updates.</p></div>
     <div class="dlg-body howto">
       <ol>
         <li>Pick your name at the top right. It is remembered on this browser.</li>
-        <li>Open the AXO you worked on. <b>Needs a QA</b> lists AXOs nobody has touched yet, and <b>My AXOs</b> lists the ones you have updated.</li>
+        <li>Open the AXO you worked on. <b>Needs a QA</b> lists AXOs nobody has touched yet, and <b>My AXOs</b> lists the ones assigned to you, or that you have updated when nobody is assigned.</li>
+        <li>To give an AXO to another QA, open it and click <b>Assign</b> (or <b>Reassign</b>) next to QA. Tick one or more names; untick yourself to hand it over. The change shows in the history.</li>
         <li>In the panel, pick a status, check the shift date and shift, write your notes, add any test file links, and save. Every update is kept as history.</li>
         <li><b>Shift handover</b> (left rail) shows what the last shift updated, open items first. <b>Post to Slack</b> there sends the still-open list to #endorsement-npd-qa after you check a preview. <b>Going stale</b> lists active AXOs with no update in the last 2 shifts.</li>
         <li><b>Passed - Develop/Deployment</b> closes the AXO. A <b>[Backend]</b> AXO already closes at <b>Passed - Initial</b>. Use <b>Reopen</b> in the panel if it needs more work.</li>
