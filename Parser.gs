@@ -380,23 +380,27 @@ function readinessLabel(stage, system) {
    chatter ("Checking boss", "Test file updated") are skipped.
    Returns { status } (a tracker status) or null.
    ============================================================ */
-var QA_DEVELOP_RE = /\b(deploy(ment)?|develop|quality|8080)\b/i;
+var QA_DEVELOP_RE = /(^|[^a-z])(deploy(ment)?|develop|quality|8080)(?![a-z])/i;
+var QA_INITIAL_RE = /(^|[^a-z])(initial|backend)(?![a-z])/i;
 function parseQaSlackUpdate(text) {
-  var s = cleanSlackText(String(text == null ? '' : text).replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, ' '))
+  // Link labels stay (test-file names like "QUALITY_AXO 15777" say the round); URLs and @mentions go.
+  var s = cleanSlackText(String(text == null ? '' : text).replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, ' $2 '))
     .replace(/https?:\/\/\S+/g, ' ').replace(/@\S+(\s+-\s+\w+)?/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s || /\?\s*$/.test(s)) return null;
   // Look at the opening of the message, where QAs put the status.
-  var head = s.slice(0, 120);
+  var head = s.slice(0, 160);
   if (!/\b(re)?test(ing|ed)?\b|\btest file\b/i.test(head)) return null;
   if (/\b(please|pls|pa)\s*review\b|\bendors(e|ing)\b|\bcan you\b|\bpwede\b/i.test(head)) return null;
-  var develop = QA_DEVELOP_RE.test(head) && !/\b(initial|backend)\b/i.test(head);
-  if (/\bfail(ed|s|ing)?\b/i.test(head)) return { status: develop ? 'Failed - Develop/Deployment' : 'Failed - Initial' };
-  if (/\bpas+ed\b|\bpasses\b|\bpass\b/i.test(head)) {
-    if (/\bnot\s+pas/i.test(head)) return null;
+  // "(failed scenarios will be addressed later)", "retested the failed scenario, passed": not a fail.
+  var verdict = head.replace(/\([^)]*\)/g, ' ').replace(/\bfail(ed|ing)?\s+(scenarios?|cases?|items?|steps?)\b/gi, ' ');
+  var develop = QA_DEVELOP_RE.test(head) && !QA_INITIAL_RE.test(head);
+  if (/\bfail(ed|s|ing)?\b/i.test(verdict)) return { status: develop ? 'Failed - Develop/Deployment' : 'Failed - Initial' };
+  if (/\bpas+ed\b|\bpasses\b|\bpass\b/i.test(verdict)) {
+    if (/\bnot\s+pas/i.test(verdict)) return null;
     return { status: develop ? 'Passed - Develop/Deployment' : 'Passed - Initial' };
   }
-  if (/\bon[\s-]?hold\b|\bblocked\b|\bblocker\b/i.test(head)) return { status: 'Blocked' };
-  if (/\bin[\s-]?progress\b|\bstarted\b|\bon[\s-]?going\b|\bcontinu/i.test(head)) return { status: 'In Progress' };
+  if (/\bon[\s-]?hold\b|\bblocked\b|\bblocker\b/i.test(verdict)) return { status: 'Blocked' };
+  if (/\bin[\s-]?progress\b|\bstarted\b|\bon[\s-]?going\b|\bcontinu/i.test(verdict)) return { status: 'In Progress' };
   return null;
 }
 

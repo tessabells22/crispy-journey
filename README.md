@@ -36,7 +36,8 @@ Updates also arrive on their own from two places:
   to the reply). Chatter and questions are skipped, and a status the QA already logged for
   that AXO and shift date is not added twice. A pass can close an AXO; a Slack reply never
   reopens one. `catchUpSlackQaUpdates()` reads the last 30 days of threads;
-  `SLACK_QA_UPDATES=off` stops it.
+  `SLACK_QA_UPDATES=off` stops it. A Slack update is dropped when the QA also logged that AXO for
+  that shift date in the tracker or old tracker; `tidySlackQaUpdates()` re-checks them (runs after each old-tracker sync).
 
 ## Files
 

@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-10.1';
+var BUILD = '2026-12-10.2';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -1163,6 +1163,7 @@ function backfillForImport() {
 function syncOldTracker() {
   if (String(prop_('OLD_TRACKER_SYNC')).toLowerCase() === 'off') return null;
   var r = importEndorsementHistory();
+  if (r.updatesAdded || r.updatesEdited) tidySlackQaUpdates();
   setProp_('OLD_TRACKER_LAST_SYNC', JSON.stringify({ at: nowIso_(), added: r.updatesAdded, edited: r.updatesEdited, notInTracker: r.notInTracker.length }));
   return r;
 }
@@ -1204,8 +1205,8 @@ function removeNotTestedUpdates() {
    (Parser.gs) keeps only clear status lines. Each becomes an update with id
    "slack-<reply ts>", the QA from their Slack name ("Norma - QA" -> Norma),
    the shift from the QAs tab, the test-file links and a link to the reply.
-   Skipped when the same QA already logged that status for that AXO on that
-   shift date (they updated the tracker too). A pass that meets closesAxo()
+   Skipped when the same QA already logged that AXO for that shift date in
+   the tracker or the old tracker (their own entry wins). A pass that meets closesAxo()
    closes the AXO; a Slack reply never reopens one. Turn off with
    SLACK_QA_UPDATES=off. */
 function isQaName_(name) { return /(^|[\s-])QA$/i.test(String(name || '').trim()); }
@@ -1219,8 +1220,12 @@ function applySlackQaUpdates_(items) {
     readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { axos[r.AxoNumber] = r; });
     var qas = readRows_(QA_SHEET, QA_HEADERS).filter(function (r) { return r.Name; });
     var all = readRows_(UPDATE_SHEET, UPDATE_HEADERS).map(updateFromRow_);
-    var have = {}, same = {};
-    all.forEach(function (u) { have[u.id] = true; same[[u.axoNumber, String(u.qa).toLowerCase(), u.status, u.shiftDate].join('|')] = true; });
+    var have = {}, same = {}, logged = {};
+    all.forEach(function (u) {
+      have[u.id] = true;
+      same[[u.axoNumber, String(u.qa).toLowerCase(), u.status, u.shiftDate].join('|')] = true;
+      if (!/^slack-/.test(u.id)) logged[[u.axoNumber, String(u.qa).toLowerCase(), u.shiftDate].join('|')] = true;
+    });
     var add = [], added = [];
     items.slice().sort(function (a, b) { return Number(a.ts) - Number(b.ts); }).forEach(function (it) {
       var id = 'slack-' + it.ts;
@@ -1235,7 +1240,8 @@ function applySlackQaUpdates_(items) {
       var at = tsToIso_(it.ts);
       var sh = qaShiftFor(at, qa ? String(qa.Shift || '').trim() : '');
       var key = [it.axoNumber, name.toLowerCase(), p.status, sh.shiftDate].join('|');
-      if (same[key]) return;
+      // The QA already logged this AXO for that shift (here or in the old tracker): theirs wins.
+      if (same[key] || logged[[it.axoNumber, name.toLowerCase(), sh.shiftDate].join('|')]) return;
       var u = {
         axoNumber: it.axoNumber, qa: name, shiftDate: sh.shiftDate, shift: sh.shift, status: p.status,
         notes: cleanSlackText(String(it.text || '').replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, '$2')).replace(/\s+/g, ' ').trim().slice(0, 2000) + ' (from Slack)',
@@ -1259,6 +1265,49 @@ function applySlackQaUpdates_(items) {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* Re-check the updates that came from Slack: re-read their status with the
+   current rules, and move to RemovedUpdates the ones the QA also logged for
+   that AXO and shift date in the tracker or the old tracker (e.g. the old
+   tracker's copy arrived after the Slack one). Then closes AXOs whose latest
+   update now closes them. Safe to re-run; syncOldTracker calls it. */
+function tidySlackQaUpdates() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var fixed = 0, removed = [], closed = [];
+  try {
+    var rows = readRows_(UPDATE_SHEET, UPDATE_HEADERS);
+    var logged = {};
+    rows.forEach(function (r) { if (!/^slack-/.test(r.Id)) logged[[r.AxoNumber, String(r.QA).toLowerCase(), r.ShiftDate].join('|')] = true; });
+    var sh = sheet_(UPDATE_SHEET, UPDATE_HEADERS), col = UPDATE_HEADERS.indexOf('Status') + 1, touched = {};
+    rows.forEach(function (r) {
+      if (!/^slack-/.test(r.Id)) return;
+      if (logged[[r.AxoNumber, String(r.QA).toLowerCase(), r.ShiftDate].join('|')]) { removed.push(r); touched[r.AxoNumber] = true; return; }
+      var p = parseQaSlackUpdate(String(r.Notes || '').replace(/\s*\(from Slack\)\s*$/, ''));
+      if (p && p.status !== r.Status) { sh.getRange(r._row, col).setValue(p.status); fixed++; touched[r.AxoNumber] = true; }
+    });
+    if (removed.length) {
+      var bin = sheet_('RemovedUpdates', UPDATE_HEADERS);
+      bin.getRange(bin.getLastRow() + 1, 1, removed.length, UPDATE_HEADERS.length).setNumberFormat('@')
+        .setValues(removed.map(function (r) { return rowValues_(r, UPDATE_HEADERS); }));
+      removed.map(function (r) { return r._row; }).sort(function (a, b) { return b - a; }).forEach(function (n) { sh.deleteRow(n); });
+    }
+    if (Object.keys(touched).length) {
+      var byAxo = {};
+      readRows_(UPDATE_SHEET, UPDATE_HEADERS).map(updateFromRow_).forEach(function (u) { (byAxo[u.axoNumber] = byAxo[u.axoNumber] || []).push(u); });
+      readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (a) {
+        if (!touched[a.AxoNumber] || (a.State || 'Active') !== 'Active') return;
+        var latest = latestUpdate(byAxo[a.AxoNumber]);
+        if (latest && closesAxo(a.Title, latest.status)) { setAxoState_(a.AxoNumber, 'Closed'); closed.push(a.AxoNumber); }
+      });
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  console.log('Slack updates: ' + fixed + ' re-read, ' + removed.length + ' moved to RemovedUpdates (also logged by the QA), ' +
+    closed.length + ' AXOs closed' + (closed.length ? ': ' + closed.join(', ') : '') + '.');
+  return { fixed: fixed, removed: removed.length, closed: closed };
 }
 
 /* Run from the editor (or the Sheet menu): reads every #axo-assignments

@@ -152,7 +152,12 @@ t('parseQaSlackUpdate reads QA status replies and skips chatter', () => {
     ['boss anong creds sa 1006? ni-try ko yung creds for Weber di nag wowork e', null],
     ['hi boss pwede magpaconfigure po ng 8080 for testing nitong axo. thank u', null],
     ['Hi Abbi. updated na yung test file', null],
-    ['requested scenario is added in Scenario 3 and passed. fyi boss', null]
+    ['requested scenario is added in Scenario 3 and passed. fyi boss', null],
+    ['done retesting failed scenario, Passed → <https://x/a|15589 updated test file>', 'Passed - Initial'],
+    ['15589 - deployment testing + regression testing passed (failed scenarios will be addressed in a new axo)', 'Passed - Develop/Deployment'],
+    ['updated test file sent, passed. fyr: <https://x/a|QUALITY 2_AXO 15595 [2774]>', 'Passed - Develop/Deployment'],
+    ['Boss <@U08N86X3HGS> regression testing failed, test file sent <https://x/a|1203_RETEST_Develop_AXO 15589>', 'Failed - Develop/Deployment'],
+    ['retest file sent, passed. fyr: <https://x/a|1209_INITIAL_AXO 15777>', 'Passed - Initial']
   ];
   cases.forEach(([text, want]) => assert.strictEqual(st(text), want, text));
 });

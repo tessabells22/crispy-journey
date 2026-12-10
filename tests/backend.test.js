@@ -600,6 +600,24 @@ t('Slack QA replies in #axo-assignments threads become updates, once', () => {
   assert.strictEqual(plain(g.ctx.apiBootstrap()).updates.length, 2);
 });
 
+t('tidySlackQaUpdates re-reads statuses and drops Slack copies the QA also logged', () => {
+  const g = loadGas();
+  g.ctx.setupSheets();
+  addAxo(g, 'Axo Number: 17400 - T');
+  addAxo(g, 'Axo Number: 17401 - T');
+  const up = g.ss.getSheetByName('Updates');
+  up.getRange(2, 1, 3, 10).setValues([
+    ['slack-1.1', '17400', 'Mathew', '2026-12-01', 'Night', 'Failed - Initial', 'deployment testing + regression testing passed (failed scenarios later) (from Slack)', '[]', '2026-12-01T15:00:00Z', ''],
+    ['slack-1.2', '17401', 'EJ', '2026-12-02', 'Day', 'Passed - Initial', 'Initial testing passed (from Slack)', '[]', '2026-12-02T02:00:00Z', ''],
+    ['legacy-x-workedOn-0', '17401', 'EJ', '2026-12-02', 'Day', 'Passed - Initial', '', '[]', '2026-12-02T06:00:00Z', '']]);
+  const r = plain(g.ctx.tidySlackQaUpdates());
+  assert.deepStrictEqual(r, { fixed: 1, removed: 1, closed: ['17400'] });
+  const b = plain(g.ctx.apiBootstrap());
+  assert.deepStrictEqual(b.updates.map(u => u.id).sort(), ['legacy-x-workedOn-0', 'slack-1.1']);
+  assert.strictEqual(b.updates.filter(u => u.id === 'slack-1.1')[0].status, 'Passed - Develop/Deployment');
+  assert.deepStrictEqual(plain(g.ctx.tidySlackQaUpdates()), { fixed: 0, removed: 0, closed: [] });
+});
+
 t('Slack QA reply is skipped when the QA logged the same status in the tracker that shift', () => {
   const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1' } });
   g.ctx.setupSheets();
