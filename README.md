@@ -87,6 +87,7 @@ channel and the workflow is not changed.
 | `SLACK_REPLY_WINDOW_DAYS` | optional, default `3`: how many days back each run re-checks for late "assigned to" replies |
 | `READY_WINDOW_DAYS` | optional, default `14`: how many days of #axo-assignments threads are watched for "ready for testing" replies. Threads are re-read only when they get a new reply. |
 | `CLOUD_TESTING_CHANNEL_ID` | optional: ID of #npd-cloud-testing (starts with `C`). Needs the `channels:history` user scope. Blank turns that channel off. |
+| `TEST_DEPLOY_CHANNEL_ID` | optional: ID of a test channel read exactly like #npd-cloud-testing (e.g. #fake_deployment_requests). Signals there act on real AXOs. Blank turns it off. |
 | `CLOUD_WINDOW_DAYS` | optional, default `3`: days of #npd-cloud-testing deploy requests to watch |
 | `READY_NOTIFY_MAX_HOURS` | optional, default `24`: ready signals older than this are recorded but not posted |
 

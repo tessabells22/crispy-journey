@@ -659,4 +659,17 @@ t('redeploy: a later ready signal clears the assigned QA and posts again; the fi
   assert.ok(/Redeployed: Glenn unassigned/.test(ready[ready.length - 1]), ready.join('\n---\n'));
 });
 
+t('test deploy channel (TEST_DEPLOY_CHANNEL_ID) is read like #npd-cloud-testing', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', TEST_DEPLOY_CHANNEL_ID: 'C9', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], req = ts(200);
+  const cloud = { history: [{ ts: req, user: 'U1', text: 'pls deploy to 1003 ```AXO 15764 test```', reply_count: 1, latest_reply: ts(10) }],
+    replies: { [req]: [{ ts: ts(10), user: 'U4', text: 'this is deployed' }] } };
+  g.setFetch(readyFake(posts, () => [{ ts: ts(300), text: post(15764) }], {}, cloud));
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  assert.ok(/Initial testing in 1003/.test(ready[0]) && /in #fake_deployment_requests/.test(ready[0]), ready[0]);
+  assert.ok(g.props.CLOUD_SEEN_TEST && !g.props.CLOUD_SEEN);
+});
+
 console.log(n + ' tests passed');
