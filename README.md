@@ -21,8 +21,23 @@ Every update is kept, so an AXO shows its full history and everyone who worked o
 Several QAs can update the same AXO. An update with **Passed - Develop/Deployment** closes
 the AXO (an AXO titled **[Backend]** closes at **Passed - Initial**); **Reopen** in the AXO panel brings it back, and **Mark closed** closes one by hand.
 
-Statuses: Not Tested, In Progress, Passed - Initial, Passed - Develop/Deployment,
+Statuses: In Progress, Passed - Initial, Passed - Develop/Deployment,
 Failed - Initial, Failed - Develop/Deployment, Needs Monitoring, Urgent/High Prio, Blocked.
+("Not Tested" was removed on 2026-12-10; `removeNotTestedUpdates()` moved the old ones to a RemovedUpdates tab.)
+
+Updates also arrive on their own from two places:
+
+- **Old Endorsement Tracker** (read only): `syncOldTracker()` runs every 15 minutes
+  (install once with `setupOldTrackerSync()`), adding new AXO lines and bringing over
+  lines edited there. Its "Not Tested" section is skipped. `OLD_TRACKER_SYNC=off` stops it.
+- **Slack**: QA replies in an AXO's #axo-assignments thread such as "Initial testing passed
+  <test file>", "Deployment testing passed", "Retest failed", "testing in progress" or
+  "on hold" become updates (QA from the "Name - QA" Slack name, test-file links kept, a link
+  to the reply). Chatter and questions are skipped, and a status the QA already logged for
+  that AXO and shift date is not added twice. A pass can close an AXO; a Slack reply never
+  reopens one. `catchUpSlackQaUpdates()` reads the last 30 days of threads;
+  `SLACK_QA_UPDATES=off` stops it. A Slack update is dropped when the QA also logged that AXO for
+  that shift date in the tracker or old tracker; `tidySlackQaUpdates()` re-checks them (runs after each old-tracker sync).
 
 ## Files
 

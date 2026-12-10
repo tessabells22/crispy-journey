@@ -525,4 +525,109 @@ t('assign: only QAs-tab names, needs who is assigning', () => {
   assert.deepStrictEqual(d.axos[0].assignedQas, ['Norma']);
 });
 
+t('Not Tested is no longer a status; removeNotTestedUpdates moves old ones aside', () => {
+  const g = loadGas();
+  addAxo(g, 'Axo Number: 17000 - Bug AXO: x');
+  assert.ok(g.ctx.STATUSES.indexOf('Not Tested') < 0);
+  assert.throws(() => g.ctx.apiAddUpdate({ axoNumber: '17000', qa: 'EJ', shiftDate: '2026-12-10', shift: 'Day', status: 'Not Tested' }), /status/);
+  g.ctx.apiAddUpdate({ axoNumber: '17000', qa: 'EJ', shiftDate: '2026-12-10', shift: 'Day', status: 'In Progress' });
+  const up = g.ss.getSheetByName('Updates');
+  up.getRange(3, 1, 2, 10).setValues([
+    ['legacy-a-notTested-0', '17000', 'EJ', '2026-12-01', 'Day', 'Not Tested', '', '[]', '2026-12-01T00:00:00Z', ''],
+    ['legacy-b-notTested-0', '17000', 'Glenn', '2026-12-02', 'Night', 'Not Tested', '', '[]', '2026-12-02T00:00:00Z', '']]);
+  assert.strictEqual(g.ctx.removeNotTestedUpdates(), 2);
+  const left = plain(g.ctx.apiBootstrap()).updates;
+  assert.deepStrictEqual(left.map(u => u.status), ['In Progress']);
+  assert.strictEqual(g.ss.getSheetByName('RemovedUpdates').getLastRow(), 3);
+  assert.strictEqual(g.ctx.removeNotTestedUpdates(), 0);
+});
+
+t('old tracker sync: skips Not Tested, brings edits over, re-runs safely', () => {
+  const OLD = '1WSI1MeqS421MSfTvh2HewJtBi9HVMKcib4EHJOCu8s0';
+  const row = (id, sections, at) => [id, '2026-12-09', 'Day', 'Norma', JSON.stringify({ sections }), at, at];
+  const sheet = [['Id', 'ShiftDate', 'Shift', 'QAResource', 'Payload', 'CreatedAt', 'UpdatedAt'],
+    row('e1', { workedOn: [{ axo: '17100', status: 'In Progress', note: 'a' }], notTested: [{ axo: '17101' }] }, '2026-12-09T02:00:00.000Z')];
+  const g = loadGas({ external: { [OLD]: { Endorsements: sheet } } });
+  ['17100', '17101'].forEach(nm => addAxo(g, 'Axo Number: ' + nm + ' - T'));
+  let r = plain(g.ctx.syncOldTracker());
+  assert.strictEqual(r.updatesAdded, 1);
+  sheet[1] = row('e1', { workedOn: [{ axo: '17100', status: 'Passed - Develop/Deployment', note: 'done' }] }, '2026-12-09T02:00:00.000Z');
+  r = plain(g.ctx.syncOldTracker());
+  assert.strictEqual(r.updatesAdded, 0);
+  assert.strictEqual(r.updatesEdited, 1);
+  assert.strictEqual(r.closed, 1);
+  const b = plain(g.ctx.apiBootstrap());
+  assert.strictEqual(b.updates.length, 1);
+  assert.strictEqual(b.updates[0].status, 'Passed - Develop/Deployment');
+  assert.strictEqual(b.updates[0].notes, 'done');
+  assert.strictEqual(plain(g.ctx.syncOldTracker()).updatesEdited, 0);
+  g.props.OLD_TRACKER_SYNC = 'off';
+  assert.strictEqual(g.ctx.syncOldTracker(), null);
+});
+
+t('Slack QA replies in #axo-assignments threads become updates, once', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', READY_INIT: 'yes' } });
+  g.ctx.setupSheets();
+  g.ss.getSheetByName('QAs').getRange(2, 1, 2, 4).setValues([['Norma', 'TRUE', 'Mid', ''], ['Glenn', 'TRUE', 'Night', '']]);
+  const parent = '1796665331.562819';
+  const names = { U1: 'Maria', U3: 'Norma - QA', U6: 'Glenn - QA', U9: 'Alfred - NPD' };
+  const replies = { [parent]: [
+    { ts: '1796709600.000100', user: 'U3', text: 'boss anong creds sa 1006?' },
+    { ts: '1796713200.000100', user: 'U3', text: 'Initial testing passed <https://x.sharepoint.com/a|INITIAL_AXO 17200>' },
+    { ts: '1796713300.000100', user: 'U9', text: 'Initial testing passed' },
+    { ts: '1796743800.000100', user: 'U6', text: 'develop testing - passed - test file <https://x.sharepoint.com/b>' }] };
+  const history = [{ ts: parent, text: post(17200), reply_count: 4, latest_reply: '1796743800.000100' }];
+  g.setFetch((url) => {
+    const u = new URL(url), m = u.pathname.split('/').pop();
+    if (m === 'users.info') { const id = u.searchParams.get('user'); return { body: { ok: true, user: { profile: { display_name: names[id] || id } } } }; }
+    if (m === 'conversations.history') return { body: { ok: true, messages: history } };
+    if (m === 'conversations.replies') return { body: { ok: true, messages: [{ ts: parent }].concat(replies[parent]) } };
+    if (m === 'auth.test') return { body: { ok: true, url: 'https://erp.slack.com/' } };
+    return { body: { ok: true } };
+  });
+  g.ctx.syncSlack();
+  let b = plain(g.ctx.apiBootstrap());
+  const ups = b.updates.filter(u => u.axoNumber === '17200').sort((x, y) => x.createdAt.localeCompare(y.createdAt));
+  assert.deepStrictEqual(ups.map(u => [u.qa, u.status, u.shift]), [['Norma', 'Passed - Initial', 'Mid'], ['Glenn', 'Passed - Develop/Deployment', 'Night']]);
+  assert.strictEqual(ups[0].id, 'slack-1796713200.000100');
+  assert.deepStrictEqual(ups.map(u => u.shiftDate), ['2026-12-08', '2026-12-08']);
+  assert.strictEqual(ups[0].files[0].url, 'https://x.sharepoint.com/a');
+  assert.ok(/from Slack/.test(ups[0].notes));
+  assert.strictEqual(b.axos.filter(a => a.axoNumber === '17200')[0].state, 'Closed');
+  // A catch-up re-read adds nothing new.
+  const c = plain(g.ctx.catchUpSlackQaUpdates(30));
+  assert.strictEqual(c.added.length, 0);
+  assert.strictEqual(plain(g.ctx.apiBootstrap()).updates.length, 2);
+});
+
+t('tidySlackQaUpdates re-reads statuses and drops Slack copies the QA also logged', () => {
+  const g = loadGas();
+  g.ctx.setupSheets();
+  addAxo(g, 'Axo Number: 17400 - T');
+  addAxo(g, 'Axo Number: 17401 - T');
+  const up = g.ss.getSheetByName('Updates');
+  up.getRange(2, 1, 3, 10).setValues([
+    ['slack-1.1', '17400', 'Mathew', '2026-12-01', 'Night', 'Failed - Initial', 'deployment testing + regression testing passed (failed scenarios later) (from Slack)', '[]', '2026-12-01T15:00:00Z', ''],
+    ['slack-1.2', '17401', 'EJ', '2026-12-02', 'Day', 'Passed - Initial', 'Initial testing passed (from Slack)', '[]', '2026-12-02T02:00:00Z', ''],
+    ['legacy-x-workedOn-0', '17401', 'EJ', '2026-12-02', 'Day', 'Passed - Initial', '', '[]', '2026-12-02T06:00:00Z', '']]);
+  const r = plain(g.ctx.tidySlackQaUpdates());
+  assert.deepStrictEqual(r, { fixed: 1, removed: 1, closed: ['17400'] });
+  const b = plain(g.ctx.apiBootstrap());
+  assert.deepStrictEqual(b.updates.map(u => u.id).sort(), ['legacy-x-workedOn-0', 'slack-1.1']);
+  assert.strictEqual(b.updates.filter(u => u.id === 'slack-1.1')[0].status, 'Passed - Develop/Deployment');
+  assert.deepStrictEqual(plain(g.ctx.tidySlackQaUpdates()), { fixed: 0, removed: 0, closed: [] });
+});
+
+t('Slack QA reply is skipped when the QA logged the same status in the tracker that shift', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1' } });
+  g.ctx.setupSheets();
+  addAxo(g, 'Axo Number: 17300 - T');
+  g.ss.getSheetByName('QAs').getRange(2, 1, 1, 4).setValues([['Norma', 'TRUE', 'Mid', '']]);
+  // 1796629260 = 2026-12-07 15:41 Manila, Mid shift
+  g.ctx.apiAddUpdate({ axoNumber: '17300', qa: 'Norma', shiftDate: '2026-12-07', shift: 'Mid', status: 'Passed - Initial' });
+  const added = plain(g.ctx.applySlackQaUpdates_([{ axoNumber: '17300', ts: '1796629260.000100', who: 'Norma - QA', text: 'Initial testing passed' }]));
+  assert.deepStrictEqual(added, []);
+  g.props.SLACK_QA_UPDATES = 'off';
+});
+
 console.log(n + ' tests passed');
