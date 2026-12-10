@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-10.2';
+var BUILD = '2026-12-10.3';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';

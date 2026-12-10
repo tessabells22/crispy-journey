@@ -7,6 +7,8 @@
     data: null,        // apiBootstrap() result
     byNum: {},         // axoNumber -> derived AXO
     queue: 'active',   // see QUEUES
+    sort: '',          // sort for the other queues ('' = what the page shows first)
+    closedSort: 'closed', // the Closed queue keeps its own sort: most recently closed first
     qa: '',            // team filter
     open: '',          // AXO shown in the detail panel
     composerFor: '',   // AXO the update form was built for
@@ -279,6 +281,7 @@
       if (sort === 'due') r = (x.dueIn === null ? 1e9 : x.dueIn) - (y.dueIn === null ? 1e9 : y.dueIn) || PRIO_RANK[x.prio] - PRIO_RANK[y.prio];
       else if (sort === 'prio') r = PRIO_RANK[x.prio] - PRIO_RANK[y.prio] || (x.dueIn === null ? 1e9 : x.dueIn) - (y.dueIn === null ? 1e9 : y.dueIn);
       else if (sort === 'updated') r = (y.lastKey || '').localeCompare(x.lastKey || '');
+      else if (sort === 'closed') r = (y.closedAt || '').localeCompare(x.closedAt || '');
       else if (sort === 'status') r = statusRank(x) - statusRank(y) || (x.dueIn === null ? 1e9 : x.dueIn) - (y.dueIn === null ? 1e9 : y.dueIn);
       return r || Number(y.axoNumber) - Number(x.axoNumber);
     });
@@ -324,6 +327,7 @@
     $('handover-btn').setAttribute('aria-current', String(ho));
     if (rep) { renderReports(); return; }
     if (ho) { renderHandover(); return; }
+    syncSort();
     var qd = queueDef(S.queue), list = filtered();
     $('board-title').innerHTML = esc(qd.label) + (S.qa ? ' <small>worked by ' + esc(S.qa) + ' · <button class="linkish" type="button" id="clear-qa">clear</button></small>' : '');
     if (!list.length) {
@@ -789,8 +793,17 @@
   function refresh() {
     return call('apiBootstrap').then(function (d) { S.data = d; render(); }, function (e) { toast(e.message, true); });
   }
+  /* The Closed queue has its own sort (default: most recently closed); the
+     "recently closed" option only shows there. */
+  function syncSort() {
+    var sel = $('f-sort'), closedQ = S.queue === 'closed';
+    var opt = sel.querySelector('option[value="closed"]');
+    if (opt) opt.hidden = !closedQ;
+    if (!S.sort) S.sort = sel.value === 'closed' ? 'due' : sel.value;
+    sel.value = closedQ ? S.closedSort : S.sort;
+  }
   function savePrefs() {
-    store('npdqa.view', JSON.stringify({ queue: S.queue, qa: S.qa, prio: $('f-prio').value, client: $('f-client').value, sort: $('f-sort').value, range: $('r-range').value, from: $('r-from').value, to: $('r-to').value }));
+    store('npdqa.view', JSON.stringify({ queue: S.queue, qa: S.qa, prio: $('f-prio').value, client: $('f-client').value, sort: S.sort || $('f-sort').value, closedSort: S.closedSort, range: $('r-range').value, from: $('r-from').value, to: $('r-to').value }));
   }
   function loadPrefs() {
     var p = null;
@@ -799,7 +812,8 @@
     S.queue = p.queue || 'active'; S.qa = p.qa || '';
     if (p.prio) $('f-prio').setAttribute('data-want', p.prio);
     if (p.client) $('f-client').setAttribute('data-want', p.client);
-    if (p.sort) $('f-sort').value = p.sort;
+    if (p.sort && p.sort !== 'closed') { $('f-sort').value = p.sort; S.sort = p.sort; }
+    if (p.closedSort) S.closedSort = p.closedSort;
     if (p.range) $('r-range').value = p.range;
     if (p.from) $('r-from').value = p.from;
     if (p.to) $('r-to').value = p.to;
@@ -883,7 +897,11 @@
     };
     $('board-title').onclick = function (e) { if (e.target.id === 'clear-qa') { S.qa = ''; savePrefs(); renderRail(); renderBoard(); } };
     $('f-q').addEventListener('input', renderBoard);
-    ['f-prio', 'f-client', 'f-sort'].forEach(function (id) { $(id).addEventListener('change', function () { savePrefs(); renderBoard(); }); });
+    $('f-sort').addEventListener('change', function () {
+      if (S.queue === 'closed') S.closedSort = this.value; else S.sort = this.value;
+      savePrefs(); renderBoard();
+    });
+    ['f-prio', 'f-client'].forEach(function (id) { $(id).addEventListener('change', function () { savePrefs(); renderBoard(); }); });
 
     $('cards').onclick = function (e) {
       if (e.target.closest('a')) return;
