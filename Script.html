@@ -8,7 +8,7 @@
     byNum: {},         // axoNumber -> derived AXO
     queue: 'active',   // see QUEUES
     sort: '',          // sort for the other queues ('' = what the page shows first)
-    sorts: { closed: 'closed', ready: 'ready' }, // queues with their own sort (most recently closed; priority then newest ready)
+    sorts: { closed: 'closed', ready: 'ready', 'new': 'axo' }, // queues with their own sort (most recently closed; priority then newest ready; newest AXO)
     qa: '',            // team filter
     open: '',          // AXO shown in the detail panel
     composerFor: '',   // AXO the update form was built for
@@ -848,13 +848,14 @@
 
     function pickQueue(e) {
       var b = e.target.closest('[data-queue]'); if (!b) return;
-      var was = S.queue; S.queue = b.getAttribute('data-queue'); savePrefs(); renderRail(); renderBoard();
+      // Switching queue drops the teammate filter (Tessa, 2026-12-10); Team clicks set it again.
+      var was = S.queue; S.queue = b.getAttribute('data-queue'); S.qa = ''; savePrefs(); renderRail(); renderBoard();
       if (isView(was) || isView(S.queue)) renderDetail();
     }
     $('queues').onclick = pickQueue; $('stats').onclick = pickQueue;
     function openView(v) {
       if (S.dirty && !confirmDiscard()) return;
-      S.queue = v; S.open = ''; S.composerFor = ''; S.dirty = false; savePrefs(); renderRail(); renderBoard(); renderDetail();
+      S.queue = v; S.qa = ''; S.open = ''; S.composerFor = ''; S.dirty = false; savePrefs(); renderRail(); renderBoard(); renderDetail();
       window.scrollTo(0, 0);
     }
     $('reports-btn').onclick = function () { openView('reports'); };
