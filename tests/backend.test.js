@@ -630,4 +630,33 @@ t('Slack QA reply is skipped when the QA logged the same status in the tracker t
   g.props.SLACK_QA_UPDATES = 'off';
 });
 
+t('redeploy: a later ready signal clears the assigned QA and posts again; the first signal does not', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  g.ctx.setupSheets();
+  g.ss.getSheetByName('QAs').getRange(2, 1, 1, 4).setValues([['Glenn', 'TRUE', 'Night', '']]);
+  const posts = [], parent = ts(300);
+  const replies = { [parent]: [] };
+  const history = [{ ts: parent, text: post(16700), reply_count: 0 }];
+  g.setFetch(readyFake(posts, () => history, replies));
+  g.ctx.syncSlack();
+  g.ctx.apiAssignAxo('16700', 'Tessa', ['Glenn']); // assigned before any ready signal
+  g.ss.getSheetByName('Assignments').getRange(2, 6).setValue(new Date(Date.now() - 200 * 60000).toISOString());
+  replies[parent].push({ ts: ts(120), user: 'U2', text: 'ready for testing in 1001' });
+  history[0].reply_count = 1; history[0].latest_reply = replies[parent][0].ts;
+  g.ctx.syncSlack();
+  let a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16700');
+  assert.deepStrictEqual(a.assignedQas, ['Glenn'], 'first ready signal keeps the QA');
+  // Same system again 100 minutes later (a redeploy), after a fresh assignment.
+  replies[parent].push({ ts: ts(20), user: 'U2', text: 'redeployed, ready for testing in 1001' });
+  history[0].reply_count = 2; history[0].latest_reply = replies[parent][1].ts;
+  g.ctx.syncSlack();
+  const b = plain(g.ctx.apiBootstrap());
+  a = b.axos.find((x) => x.axoNumber === '16700');
+  assert.deepStrictEqual(a.assignedQas, [], 'redeploy clears the QA');
+  const hist = b.assignments.filter((x) => x.axoNumber === '16700');
+  assert.ok(hist.some((x) => x.by === 'Tracker' && /cleared Glenn/.test(x.note)));
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.ok(/Redeployed: Glenn unassigned/.test(ready[ready.length - 1]), ready.join('\n---\n'));
+});
+
 console.log(n + ' tests passed');
