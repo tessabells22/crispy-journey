@@ -239,9 +239,10 @@ function mergeAxo(existing, incoming) {
    updates for this tracker. Each AXO line in an endorsement becomes one
    update; ids are stable ("legacy-…") so a re-run never duplicates.
    Non-AXO notes and shift-level file links have no AXO to attach to, so
-   they are left out. */
+   they are left out. The old "Not Tested" section is left out too (Tessa,
+   2026-12-10): it lists AXOs nobody worked on, which is not an update. */
 var LEGACY_STATUS = { 'Passed': 'Passed - Initial', 'Failed': 'Failed - Initial' };
-var LEGACY_SECTIONS = ['workedOn', 'needsMonitoring', 'blocker', 'urgent', 'notTested'];
+var LEGACY_SECTIONS = ['workedOn', 'needsMonitoring', 'blocker', 'urgent'];
 function legacyUpdatesFrom(rows) {
   var out = [];
   (rows || []).forEach(function (r) {
@@ -256,14 +257,14 @@ function legacyUpdatesFrom(rows) {
       var list = Array.isArray(sections[key]) ? sections[key] : [];
       list.forEach(function (e, i) {
         var m = String((e && e.axo) || '').match(/^\s*#?(\d{3,})/);
-        if (!m) return;
+        if (!m || /^not tested$/i.test(String((e && e.status) || ''))) return;
         out.push({
           id: 'legacy-' + endId + '-' + key + '-' + i,
           axoNumber: m[1],
           qa: String(r[3] || '').trim(),
           shiftDate: day[1],
           shift: String(r[2] || 'Day').trim(),
-          status: LEGACY_STATUS[e.status] || e.status || 'Not Tested',
+          status: LEGACY_STATUS[e.status] || e.status || 'In Progress',
           notes: String(e.note || ''),
           files: [],
           createdAt: String(r[5] || ''),
@@ -370,6 +371,62 @@ function readinessLabel(stage, system) {
   return 'Waiting on dev';
 }
 
+/* ============================================================
+   QA UPDATES POSTED IN SLACK
+   QAs often report in the AXO's #axo-assignments thread instead of the
+   tracker: "Initial testing passed <test file>", "Deployment testing
+   passed", "Retest failed", "develop testing in progress", "testing on
+   hold". Only clear status lines count; questions, credential requests and
+   chatter ("Checking boss", "Test file updated") are skipped.
+   Returns { status } (a tracker status) or null.
+   ============================================================ */
+var QA_DEVELOP_RE = /\b(deploy(ment)?|develop|quality|8080)\b/i;
+function parseQaSlackUpdate(text) {
+  var s = cleanSlackText(String(text == null ? '' : text).replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, ' '))
+    .replace(/https?:\/\/\S+/g, ' ').replace(/@\S+(\s+-\s+\w+)?/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s || /\?\s*$/.test(s)) return null;
+  // Look at the opening of the message, where QAs put the status.
+  var head = s.slice(0, 120);
+  if (!/\b(re)?test(ing|ed)?\b|\btest file\b/i.test(head)) return null;
+  if (/\b(please|pls|pa)\s*review\b|\bendors(e|ing)\b|\bcan you\b|\bpwede\b/i.test(head)) return null;
+  var develop = QA_DEVELOP_RE.test(head) && !/\b(initial|backend)\b/i.test(head);
+  if (/\bfail(ed|s|ing)?\b/i.test(head)) return { status: develop ? 'Failed - Develop/Deployment' : 'Failed - Initial' };
+  if (/\bpas+ed\b|\bpasses\b|\bpass\b/i.test(head)) {
+    if (/\bnot\s+pas/i.test(head)) return null;
+    return { status: develop ? 'Passed - Develop/Deployment' : 'Passed - Initial' };
+  }
+  if (/\bon[\s-]?hold\b|\bblocked\b|\bblocker\b/i.test(head)) return { status: 'Blocked' };
+  if (/\bin[\s-]?progress\b|\bstarted\b|\bon[\s-]?going\b|\bcontinu/i.test(head)) return { status: 'In Progress' };
+  return null;
+}
+
+/* Tracker shift date + shift for a Slack reply at `iso` by a QA whose
+   usual shift is `qaShift` ('' = whichever shift was on). Night runs
+   10 PM-7 AM Manila, so a 2 AM Night reply belongs to the day before. */
+function qaShiftFor(iso, qaShift) {
+  var d = new Date(iso);
+  var m = new Date(d.getTime() + 8 * 3600000); // Manila clock in UTC fields
+  var h = m.getUTCHours();
+  // The QA's own shift when the reply falls in it (give or take 2 hours for
+  // early starts and overtime), else whichever shift was on at the time.
+  var win = { Day: [3, 16], Mid: [11, 24], Night: [20, 9] }[qaShift];
+  var inWin = win && (win[0] < win[1] ? h >= win[0] && h < win[1] : h >= win[0] || h < win[1]);
+  var shift = inWin ? qaShift : h >= 22 || h < 5 ? 'Night' : h >= 14 ? 'Mid' : 'Day';
+  if (shift === 'Night' && h < 12) m = new Date(m.getTime() - 86400000);
+  return { shiftDate: m.toISOString().slice(0, 10), shift: shift };
+}
+
+/* Links in a Slack reply as tracker files: [{ name, url }]. */
+function slackLinks(text) {
+  var out = [], m, re = /<(https?:\/\/[^|>]+)(?:\|([^>]*))?>/g, s = String(text || '');
+  while ((m = re.exec(s))) {
+    var url = m[1].replace(/&amp;/g, '&');
+    if (out.some(function (f) { return f.url === url; })) continue;
+    out.push({ name: String(m[2] || 'Test file').replace(/&amp;/g, '&').slice(0, 200), url: url });
+  }
+  return out;
+}
+
 /* Node export for tests; ignored by Apps Script. */
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -378,6 +435,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseAxoPost: parseAxoPost, mergeAxo: mergeAxo,
     legacyUpdatesFrom: legacyUpdatesFrom, latestUpdate: latestUpdate, closesAxo: closesAxo,
     parseReadySignal: parseReadySignal, isAssignTesterPing: isAssignTesterPing, axoNumbersIn: axoNumbersIn,
-    deployTargetSystem: deployTargetSystem, isDeployedReply: isDeployedReply, readinessLabel: readinessLabel
+    deployTargetSystem: deployTargetSystem, isDeployedReply: isDeployedReply, readinessLabel: readinessLabel,
+    parseQaSlackUpdate: parseQaSlackUpdate, qaShiftFor: qaShiftFor, slackLinks: slackLinks
   };
 }

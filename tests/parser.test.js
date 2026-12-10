@@ -113,12 +113,62 @@ t('workflow footer is not read as a field value', () => {
 t('legacyUpdatesFrom maps endorsement rows to updates', () => {
   const rows = [['e9', '2026-10-08', 'Mid', 'EJ', JSON.stringify({ sections: { workedOn: [{ axo: '#15242', status: 'Failed', note: 'n' }, { axo: 'NAZDAR', status: 'Blocked' }], notTested: [{ axo: '15263' }] } }), '2026-10-08T05:00:00Z', '']];
   const u = P.legacyUpdatesFrom(rows).map(x => ({ ...x }));
-  assert.strictEqual(u.length, 2);
+  assert.strictEqual(u.length, 1, 'Not Tested section is skipped');
   assert.strictEqual(u[0].id, 'legacy-e9-workedOn-0');
   assert.strictEqual(u[0].axoNumber, '15242');
   assert.strictEqual(u[0].status, 'Failed - Initial');
-  assert.strictEqual(u[1].status, 'Not Tested');
-  assert.strictEqual(u[1].updatedAt, '2026-10-08T05:00:00Z');
+  assert.strictEqual(u[0].updatedAt, '2026-10-08T05:00:00Z');
+  const u2 = P.legacyUpdatesFrom([['e10', '2026-10-09', 'Day', 'EJ', JSON.stringify({ sections: { workedOn: [{ axo: '15300' }, { axo: '15301', status: 'Not Tested' }] } }), '', '']]);
+  assert.strictEqual(u2.length, 1);
+  assert.strictEqual(u2[0].status, 'In Progress');
+});
+
+t('parseQaSlackUpdate reads QA status replies and skips chatter', () => {
+  const st = x => { const r = P.parseQaSlackUpdate(x); return r ? r.status : null; };
+  const cases = [
+    ['Initial testing passed <@U9JLXDKQA> <https://x.sharepoint.com/a|INITIAL_AXO 15790>', 'Passed - Initial'],
+    ['Deployment testing passed <https://x.sharepoint.com/a|QUALITY_AXO 15777 [2774]>', 'Passed - Develop/Deployment'],
+    ['15790 - deployment testing passed, test file sent', 'Passed - Develop/Deployment'],
+    ['initial test file sent, passed. fyr: <https://x/a|INITIAL_Axo 1>', 'Passed - Initial'],
+    ['deployment test file sent, passed. fyr: <https://x/a|QUALITY_Ax>', 'Passed - Develop/Deployment'],
+    ['Backend testing passed (with confirmation) <https://x/a|BACKEND>', 'Passed - Initial'],
+    ['Quality testing passed <@U1> <https://x/a|Q>', 'Passed - Develop/Deployment'],
+    ['develop testing - passed - test file <https://x/a>', 'Passed - Develop/Deployment'],
+    ['Initial Testing done, passed → <https://x/a|15766 Test File>', 'Passed - Initial'],
+    ['retest file sent, passed. fyr: <https://x/a|1209_INITIAL_AXO 15>', 'Passed - Initial'],
+    ['Initial testing failed Boss <@U0BQ246KRSR> <https://x/a|T>', 'Failed - Initial'],
+    ['Retest via UI failed <https://x/a|1204_BACKEND_AXO_15745 [2774]>', 'Failed - Initial'],
+    ['Retest failed <https://x/a|1209_BACKEND_AXO_15745 [2774] - [Bac>', 'Failed - Initial'],
+    ['Initial testing in progress.', 'In Progress'],
+    ['develop testing in progress', 'In Progress'],
+    ['Testing started….', 'In Progress'],
+    ['Initial retest started', 'In Progress'],
+    ['Test Update: Testing still in progress…', 'In Progress'],
+    ['testing on hold will wait for db to be deployed to 1003', 'Blocked'],
+    ['Checking boss', null],
+    ['Test file updated boss <@U08N86ZPTB4>. Please see <https://x/a>', null],
+    ['Please review the testing for *AXO 15791 [2774]* You may find the test file <https://x/a>', null],
+    ['Endorsing to <@U016MEP7YGZ> <@U09LMN44XQ9>', null],
+    ['boss anong creds sa 1006? ni-try ko yung creds for Weber di nag wowork e', null],
+    ['hi boss pwede magpaconfigure po ng 8080 for testing nitong axo. thank u', null],
+    ['Hi Abbi. updated na yung test file', null],
+    ['requested scenario is added in Scenario 3 and passed. fyi boss', null]
+  ];
+  cases.forEach(([text, want]) => assert.strictEqual(st(text), want, text));
+});
+
+t('qaShiftFor puts early-morning Night replies on the previous day', () => {
+  assert.deepStrictEqual({ ...P.qaShiftFor('2026-12-09T18:30:00Z', 'Night') }, { shiftDate: '2026-12-09', shift: 'Night' }); // 2:30 AM Manila 12-10
+  assert.deepStrictEqual({ ...P.qaShiftFor('2026-12-10T02:00:00Z', 'Day') }, { shiftDate: '2026-12-10', shift: 'Day' });
+  assert.deepStrictEqual({ ...P.qaShiftFor('2026-12-10T07:00:00Z', '') }, { shiftDate: '2026-12-10', shift: 'Mid' });
+  assert.deepStrictEqual({ ...P.qaShiftFor('2026-12-10T15:00:00Z', '') }, { shiftDate: '2026-12-10', shift: 'Night' });
+  // A Night QA replying at 11:20 AM (outside their shift) is put on the shift that was on.
+  assert.deepStrictEqual({ ...P.qaShiftFor('2026-12-08T03:20:00Z', 'Night') }, { shiftDate: '2026-12-08', shift: 'Day' });
+});
+
+t('slackLinks pulls test-file links', () => {
+  const f = JSON.parse(JSON.stringify(P.slackLinks('passed <https://x.sharepoint.com/a?e=1&amp;b=2|INITIAL_AXO 1> and <https://y/b>')));
+  assert.deepStrictEqual(f, [{ name: 'INITIAL_AXO 1', url: 'https://x.sharepoint.com/a?e=1&b=2' }, { name: 'Test file', url: 'https://y/b' }]);
 });
 
 t('closesAxo: Backend closes at Passed - Initial, others at Develop/Deployment', () => {

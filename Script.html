@@ -144,9 +144,9 @@
   }
   function shortPrio(p) { var w = String(p || '').trim().split(/[\s(]/)[0]; return w || String(p || ''); }
   // Sort by status: most in need of attention first, passed last.
-  var STATUS_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '', 'Not Tested',
+  var STATUS_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '',
     'In Progress', 'Needs Monitoring', 'Passed - Initial', 'Passed - Develop/Deployment'];
-  function statusRank(a) { var i = STATUS_ORDER.indexOf(a.status || ''); return i < 0 ? 5 : i; }
+  function statusRank(a) { var i = STATUS_ORDER.indexOf(a.status || ''); return i < 0 ? 4 : i; }
   var PRIO_RANK = { Urgent: 0, High: 1, Medium: 2, Low: 3, '': 4 };
 
   /* ---------- derive ---------- */
@@ -373,7 +373,7 @@
       var ups = a.updates.filter(function (u) { return u.shiftDate === pick[0] && u.shift === pick[1]; });
       if (ups.length) rows.push({ a: a, ups: ups });
     });
-    var att = function (s) { return s === 'Blocked' || s === 'Urgent/High Prio' || /^Failed/.test(s) || s === 'Needs Monitoring' || s === 'In Progress' || s === 'Not Tested'; };
+    var att = function (s) { return s === 'Blocked' || s === 'Urgent/High Prio' || /^Failed/.test(s) || s === 'Needs Monitoring' || s === 'In Progress'; };
     rows.forEach(function (r) { r.last = r.ups[0]; r.rank = statusRank({ status: r.last.status }); });
     rows.sort(function (x, y) { return x.rank - y.rank || Number(y.a.axoNumber) - Number(x.a.axoNumber); });
     var qas = {}; rows.forEach(function (r) { r.ups.forEach(function (u) { qas[u.qa] = 1; }); });

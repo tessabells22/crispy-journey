@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-09.3';
+var BUILD = '2026-12-10.1';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -47,7 +47,7 @@ var QA_SHEET = 'QAs';
 var QA_HEADERS = ['Name', 'Active', 'Shift', 'SlackId'];
 
 var SHIFTS = ['Day', 'Mid', 'Night'];
-var STATUSES = ['Not Tested', 'In Progress', 'Passed - Initial', 'Passed - Develop/Deployment',
+var STATUSES = ['In Progress', 'Passed - Initial', 'Passed - Develop/Deployment',
   'Failed - Initial', 'Failed - Develop/Deployment', 'Needs Monitoring', 'Urgent/High Prio', 'Blocked'];
 /* Which status closes an AXO lives in closesAxo() in Parser.gs:
    Passed - Develop/Deployment for all, Passed - Initial for [Backend]. Reopen undoes it. */
@@ -76,6 +76,9 @@ function onOpen() {
     .addItem('Sync now', 'syncSlack')
     .addItem('Test #npd-cloud-testing access', 'testCloudTestingConnection')
     .addItem('Post a sample ready-for-QA message', 'testReadyNotification')
+    .addItem('Sync from old Endorsement Tracker now', 'syncOldTracker')
+    .addItem('Start old-tracker auto-sync (every 15 min)', 'setupOldTrackerSync')
+    .addItem('Catch up QA updates from Slack (30 days)', 'catchUpSlackQaUpdates')
     .addToUi();
 }
 
@@ -311,7 +314,7 @@ function syncSince_(oldestTs, opts) {
 
   var known = {};
   readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { if (r.SlackTs) known[r.SlackTs] = r; });
-  var parsed = [], signals = [], threadSeen = [], maxTs = Number(prop_('SLACK_LAST_TS') || 0);
+  var parsed = [], signals = [], threadSeen = [], qaReplies = [], maxTs = Number(prop_('SLACK_LAST_TS') || 0);
   // Slack allows ~50 conversations.replies calls a minute; the rest wait for the next run
   // (history comes newest first, so the newest threads are read first).
   var fetchBudget = Number(prop_('REPLY_FETCH_MAX') || 25);
@@ -345,9 +348,12 @@ function syncSince_(oldestTs, opts) {
     if (replies && replies.length) {
       var hold = false;
       replies.forEach(function (r) {
+        // QA status replies ("Initial testing passed <file>") become tracker updates;
+        // ids are the reply ts, so re-reading a thread never duplicates them.
+        if (isQaName_(names[r.user])) qaReplies.push({ axoNumber: axo.axoNumber, ts: r.ts, who: names[r.user], text: r.text, link: slackPermalink_(channel, r.ts, msg.ts) });
         if (seenTs && Number(r.ts) <= Number(seenTs)) return;
         // QAs talk in the same thread ("testing in 1006 now"); only dev/BA/workflow replies count.
-        if (/(^|[\s-])QA$/i.test(String(names[r.user] || '').trim())) return;
+        if (isQaName_(names[r.user])) return;
         var sig = parseReadySignal(r.text, names);
         var ping = !sig && isAssignTesterPing(r.text);
         if (!sig && !ping) return;
@@ -371,6 +377,7 @@ function syncSince_(oldestTs, opts) {
   parsed.sort(function (a, b) { return Number(a.slackTs) - Number(b.slackTs); });
   var result = upsertAxos_(parsed, 'slack');
   if (!opts.noReplies) result.ready = applyReadiness_(signals, threadSeen, opts);
+  if (!opts.noReplies && String(prop_('SLACK_QA_UPDATES')).toLowerCase() !== 'off') result.qaUpdates = applySlackQaUpdates_(qaReplies);
   if (maxTs) setProp_('SLACK_LAST_TS', maxTs);
   setProp_('SLACK_LAST_SYNC', JSON.stringify({
     at: nowIso_(), scanned: messages.length, parsed: parsed.length,
@@ -757,8 +764,8 @@ function testNewAxoNotification() {
    when it is not closed and its latest update in that shift is not a pass. */
 var HANDOVER_MAX = 30;
 var HANDOVER_OPEN = ['Blocked', 'Urgent/High Prio', 'Failed - Initial', 'Failed - Develop/Deployment',
-  'Needs Monitoring', 'In Progress', 'Not Tested'];
-var HANDOVER_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '', 'Not Tested',
+  'Needs Monitoring', 'In Progress'];
+var HANDOVER_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '',
   'In Progress', 'Needs Monitoring', 'Passed - Initial', 'Passed - Develop/Deployment'];
 
 function fmtDay_(iso, withYear) {
@@ -991,7 +998,7 @@ function syncSlack() {
     notifyNewAxos_(r.added);
     var cloud = syncCloudTesting_();
     console.log('syncSlack: added ' + r.added.join(',') + ' updated ' + r.updated.join(',') +
-      ' ready ' + (r.ready || []).concat(cloud || []).join(','));
+      ' ready ' + (r.ready || []).concat(cloud || []).join(',') + ' QA updates from Slack ' + (r.qaUpdates || []).length);
   } catch (e) {
     setProp_('SLACK_LAST_ERROR', JSON.stringify({ at: nowIso_(), error: e.message }));
     console.error('syncSlack: ' + e.message);
@@ -1081,14 +1088,24 @@ function importEndorsementHistory() {
     var axoRows = readRows_(AXO_SHEET, AXO_HEADERS), known = {};
     axoRows.forEach(function (r) { known[r.AxoNumber] = r; });
     var existing = readRows_(UPDATE_SHEET, UPDATE_HEADERS), have = {};
-    existing.forEach(function (r) { have[r.Id] = true; });
+    existing.forEach(function (r) { have[r.Id] = r; });
 
-    var add = [], missing = {}, touched = {};
+    var add = [], missing = {}, touched = {}, edited = 0;
+    var upSh = sheet_(UPDATE_SHEET, UPDATE_HEADERS);
     legacy.forEach(function (u) {
-      if (have[u.id]) return;
-      if (!known[u.axoNumber]) { missing[u.axoNumber] = true; return; }
       if (STATUSES.indexOf(u.status) < 0) u.status = 'In Progress';
       if (SHIFTS.indexOf(u.shift) < 0) u.shift = 'Day';
+      var old = have[u.id];
+      if (old) {
+        // Edited in the old tracker since the last copy: bring the change over.
+        if (old.Status === u.status && old.Notes === u.notes && old.QA === u.qa && old.ShiftDate === u.shiftDate && old.Shift === u.shift) return;
+        var vals = rowValues_(updateToRow_(u.id, u, old.CreatedAt || u.createdAt || nowIso_(), u.updatedAt || nowIso_()), UPDATE_HEADERS);
+        upSh.getRange(old._row, 1, 1, UPDATE_HEADERS.length).setNumberFormat('@').setValues([vals]);
+        edited++;
+        touched[u.axoNumber] = true;
+        return;
+      }
+      if (!known[u.axoNumber]) { missing[u.axoNumber] = true; return; }
       add.push(rowValues_(updateToRow_(u.id, u, u.createdAt || nowIso_(), u.updatedAt || u.createdAt || nowIso_()), UPDATE_HEADERS));
       touched[u.axoNumber] = true;
     });
@@ -1103,6 +1120,7 @@ function importEndorsementHistory() {
     Object.keys(touched).forEach(function (num) {
       var latest = latestUpdate(byAxo[num]);
       var want = latest && closesAxo(known[num].Title, latest.status) ? 'Closed' : 'Active';
+      if (!known[num]) return;
       var was = known[num].State || 'Active';
       if (was === want) return;
       setAxoState_(num, want);
@@ -1112,10 +1130,10 @@ function importEndorsementHistory() {
     lock.releaseLock();
   }
   var summary = {
-    updatesAdded: add.length, axosTouched: Object.keys(touched).length,
+    updatesAdded: add.length, updatesEdited: edited, axosTouched: Object.keys(touched).length,
     closed: closed.length, reopened: reopened.length, notInTracker: Object.keys(missing).sort()
   };
-  console.log('Imported ' + summary.updatesAdded + ' updates on ' + summary.axosTouched + ' AXOs. Closed ' + summary.closed +
+  console.log('Imported ' + summary.updatesAdded + ' updates (' + edited + ' edited) on ' + summary.axosTouched + ' AXOs. Closed ' + summary.closed +
     ', reopened ' + summary.reopened + '. Not in this tracker (' + summary.notInTracker.length + '): ' + summary.notInTracker.join(', '));
   return summary;
 }
@@ -1135,6 +1153,145 @@ function backfillForImport() {
   var n = closeImportedAxos('', false, started);
   console.log('Closed ' + n + ' newly backfilled AXOs that are overdue with no QA history.');
   return r;
+}
+
+/* ---------- keep in step with the old Endorsement Tracker ----------
+   QAs still log shift endorsements in the old tracker, so its AXO lines are
+   copied here every 15 minutes (read only; nothing is written back). New
+   lines are added, lines edited there are updated here, and the open/closed
+   rule is re-applied to the AXOs they touch. */
+function syncOldTracker() {
+  if (String(prop_('OLD_TRACKER_SYNC')).toLowerCase() === 'off') return null;
+  var r = importEndorsementHistory();
+  setProp_('OLD_TRACKER_LAST_SYNC', JSON.stringify({ at: nowIso_(), added: r.updatesAdded, edited: r.updatesEdited, notInTracker: r.notInTracker.length }));
+  return r;
+}
+
+/* Run once from the editor: installs the 15-minute old-tracker trigger. */
+function setupOldTrackerSync() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncOldTracker') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('syncOldTracker').timeBased().everyMinutes(15).create();
+  console.log('syncOldTracker trigger installed (every 15 minutes).');
+}
+
+/* One-time cleanup (Tessa, 2026-12-10): the "Not Tested" status is gone.
+   Moves every "Not Tested" update to a RemovedUpdates tab (kept, not lost)
+   and deletes it from Updates. AXO open/closed states are left as they are. */
+function removeNotTestedUpdates() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var rows = readRows_(UPDATE_SHEET, UPDATE_HEADERS).filter(function (r) { return String(r.Status).trim().toLowerCase() === 'not tested'; });
+    if (!rows.length) { console.log('No "Not Tested" updates left.'); return 0; }
+    var bin = sheet_('RemovedUpdates', UPDATE_HEADERS);
+    bin.getRange(bin.getLastRow() + 1, 1, rows.length, UPDATE_HEADERS.length).setNumberFormat('@')
+      .setValues(rows.map(function (r) { return rowValues_(r, UPDATE_HEADERS); }));
+    var sh = sheet_(UPDATE_SHEET, UPDATE_HEADERS);
+    rows.map(function (r) { return r._row; }).sort(function (a, b) { return b - a; }).forEach(function (n) { sh.deleteRow(n); });
+    console.log('Moved ' + rows.length + ' "Not Tested" updates to RemovedUpdates (AXOs: ' +
+      rows.map(function (r) { return r.AxoNumber; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(', ') + ').');
+    return rows.length;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- QA updates posted in Slack ----------
+   QAs often report in the AXO's #axo-assignments thread ("Initial testing
+   passed <test file>"). The sync reads those replies; parseQaSlackUpdate()
+   (Parser.gs) keeps only clear status lines. Each becomes an update with id
+   "slack-<reply ts>", the QA from their Slack name ("Norma - QA" -> Norma),
+   the shift from the QAs tab, the test-file links and a link to the reply.
+   Skipped when the same QA already logged that status for that AXO on that
+   shift date (they updated the tracker too). A pass that meets closesAxo()
+   closes the AXO; a Slack reply never reopens one. Turn off with
+   SLACK_QA_UPDATES=off. */
+function isQaName_(name) { return /(^|[\s-])QA$/i.test(String(name || '').trim()); }
+
+function applySlackQaUpdates_(items) {
+  if (!items || !items.length) return [];
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var axos = {};
+    readRows_(AXO_SHEET, AXO_HEADERS).forEach(function (r) { axos[r.AxoNumber] = r; });
+    var qas = readRows_(QA_SHEET, QA_HEADERS).filter(function (r) { return r.Name; });
+    var all = readRows_(UPDATE_SHEET, UPDATE_HEADERS).map(updateFromRow_);
+    var have = {}, same = {};
+    all.forEach(function (u) { have[u.id] = true; same[[u.axoNumber, String(u.qa).toLowerCase(), u.status, u.shiftDate].join('|')] = true; });
+    var add = [], added = [];
+    items.slice().sort(function (a, b) { return Number(a.ts) - Number(b.ts); }).forEach(function (it) {
+      var id = 'slack-' + it.ts;
+      if (have[id] || !axos[it.axoNumber]) return;
+      var p = parseQaSlackUpdate(it.text);
+      if (!p) return;
+      var raw = String(it.who || '').replace(/\s*-\s*QA\s*$/i, '').trim();
+      var qa = qas.filter(function (q) { return String(q.Name).trim().toLowerCase() === raw.toLowerCase(); })[0] ||
+        qas.filter(function (q) { return raw.toLowerCase().indexOf(String(q.Name).trim().toLowerCase() + ' ') === 0; })[0];
+      var name = qa ? qa.Name : raw;
+      if (!name) return;
+      var at = tsToIso_(it.ts);
+      var sh = qaShiftFor(at, qa ? String(qa.Shift || '').trim() : '');
+      var key = [it.axoNumber, name.toLowerCase(), p.status, sh.shiftDate].join('|');
+      if (same[key]) return;
+      var u = {
+        axoNumber: it.axoNumber, qa: name, shiftDate: sh.shiftDate, shift: sh.shift, status: p.status,
+        notes: cleanSlackText(String(it.text || '').replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, '$2')).replace(/\s+/g, ' ').trim().slice(0, 2000) + ' (from Slack)',
+        files: slackLinks(it.text).concat(it.link ? [{ name: 'Slack reply', url: it.link }] : []).slice(0, 20)
+      };
+      add.push(rowValues_(updateToRow_(id, u, at, at), UPDATE_HEADERS));
+      all.push({ id: id, axoNumber: u.axoNumber, qa: u.qa, shiftDate: u.shiftDate, shift: u.shift, status: u.status, createdAt: at });
+      have[id] = true; same[key] = true;
+      added.push(u.axoNumber + ' ' + u.status + ' (' + name + ')');
+    });
+    if (!add.length) return [];
+    var up = sheet_(UPDATE_SHEET, UPDATE_HEADERS);
+    up.getRange(up.getLastRow() + 1, 1, add.length, UPDATE_HEADERS.length).setNumberFormat('@').setValues(add);
+    var byAxo = {};
+    all.forEach(function (u) { (byAxo[u.axoNumber] = byAxo[u.axoNumber] || []).push(u); });
+    added.map(function (x) { return x.split(' ')[0]; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).forEach(function (num) {
+      var latest = latestUpdate(byAxo[num]);
+      if ((axos[num].State || 'Active') === 'Active' && latest && /^slack-/.test(latest.id) && closesAxo(axos[num].Title, latest.status)) setAxoState_(num, 'Closed');
+    });
+    return added;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* Run from the editor (or the Sheet menu): reads every #axo-assignments
+   thread from the last `days` (default 30), closed AXOs included, and adds
+   the QA status replies the regular sync hasn't seen. Safe to re-run. Stops
+   before Apps Script's 6-minute limit; run again to finish. */
+function catchUpSlackQaUpdates(days) {
+  var d = Number(days) || Number(prop_('SLACK_QA_CATCHUP_DAYS') || 30);
+  var channel = prop_('SLACK_CHANNEL_ID');
+  var started = Date.now();
+  var messages = [], cursor = '';
+  do {
+    var page = slackApi_('conversations.history', { channel: channel, oldest: String(Date.now() / 1000 - d * 86400), limit: 200, cursor: cursor });
+    messages = messages.concat(page.messages || []);
+    cursor = (page.response_metadata && page.response_metadata.next_cursor) || '';
+  } while (cursor);
+  var items = [], read = 0, left = 0;
+  messages.forEach(function (msg) {
+    if (!msg.reply_count) return;
+    if (Date.now() - started > 4.5 * 60000) { left++; return; }
+    var axo = parseAxoPost(messageText_(msg));
+    if (!axo) return;
+    var reps = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 200 }).messages || []).filter(function (r) { return r.ts !== msg.ts; });
+    read++;
+    var names = userNames_(reps.map(function (r) { return r.user; }).filter(Boolean));
+    reps.forEach(function (r) {
+      if (isQaName_(names[r.user])) items.push({ axoNumber: axo.axoNumber, ts: r.ts, who: names[r.user], text: r.text || '', link: slackPermalink_(channel, r.ts, msg.ts) });
+    });
+  });
+  var added = applySlackQaUpdates_(items);
+  console.log('Read ' + read + ' threads (' + items.length + ' QA replies). Added ' + added.length + ' updates' +
+    (left ? '; ' + left + ' threads left, run again' : '') + ':\n' + added.join('\n'));
+  return { threads: read, qaReplies: items.length, added: added, left: left };
 }
 
 /* Run once from the editor: installs the syncSlack trigger (fires every
