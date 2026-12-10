@@ -12,7 +12,7 @@ the update form and history.
 ## What QAs do
 
 1. Pick their name at the top right (remembered per browser).
-2. Open the AXO they worked on from a queue (**Ready to test**, **Needs a QA**, **My AXOs**, **Due in 2 days**,
+2. Open the AXO they worked on from a queue (**Ready to test**, **Assigned to a QA**, **Newly created**, **My AXOs**, **Due in 2 days**,
    **Blocked or failing**, ...), or use **Add update** at the top.
 3. In the side panel, record status, shift date, shift (Day / Mid / Night), notes and test
    file links. The shift date and shift default to the current Manila shift.
@@ -87,6 +87,7 @@ channel and the workflow is not changed.
 | `SLACK_REPLY_WINDOW_DAYS` | optional, default `3`: how many days back each run re-checks for late "assigned to" replies |
 | `READY_WINDOW_DAYS` | optional, default `14`: how many days of #axo-assignments threads are watched for "ready for testing" replies. Threads are re-read only when they get a new reply. |
 | `CLOUD_TESTING_CHANNEL_ID` | optional: ID of #npd-cloud-testing (starts with `C`). Needs the `channels:history` user scope. Blank turns that channel off. |
+| `TEST_DEPLOY_CHANNEL_ID` | optional: ID of a test channel read exactly like #npd-cloud-testing (e.g. #fake_deployment_requests). Signals there act on real AXOs. Blank turns it off. |
 | `CLOUD_WINDOW_DAYS` | optional, default `3`: days of #npd-cloud-testing deploy requests to watch |
 | `READY_NOTIFY_MAX_HOURS` | optional, default `24`: ready signals older than this are recorded but not posted |
 
@@ -194,4 +195,16 @@ In an AXO's panel, **Assign** / **Reassign** next to *QA* opens a list of the QA
 Tick one or more; untick yourself to hand it over; untick all to clear it. The current list is in
 the AXOs tab **AssignedQAs** column and every change is a row in the **Assignments** tab, shown in
 the AXO's history. An assigned AXO shows in *My AXOs* only for the people it is assigned to, and
-leaves *Needs a QA*. Newly assigned QAs are @mentioned (QAs tab **SlackId**) in the AXO's thread.
+leaves *Ready to test* / *Newly created* for *Assigned to a QA*. Newly assigned QAs are @mentioned (QAs tab **SlackId**) in the AXO's thread.
+
+## Queue workflow (2026-12-10)
+
+- **Ready to test**: a dev/BA ready signal (Initial or Develop) and no QA assigned. Sorted
+  Urgent/High first, then Medium, Low, unset; newest to become ready first within each.
+- **Assigned to a QA**: any open AXO with an assigned QA. Assigning moves it out of Ready to test.
+- **Newly created**: new AXOs from #axo-assignments with no ready signal, no QA and no update yet.
+- A **redeploy** (another ready signal after an earlier one: a new stage or system, a ready after a
+  Failed update, or the same system again more than 30 minutes later) clears the assigned QAs, logs
+  it in the AXO's assignment history (by "Tracker") and posts the ready alert again, so the AXO is
+  back in Ready to test. The first ready signal never clears an assignment.
+- Picking a teammate in the Team panel always shows their active AXOs.

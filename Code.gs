@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-10.2';
+var BUILD = '2026-12-10.6';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -402,6 +402,8 @@ function syncSince_(oldestTs, opts) {
    and backfills, only record; they never post.
    Script Properties:
      • CLOUD_TESTING_CHANNEL_ID   ID of #npd-cloud-testing (C…); blank = off
+     • TEST_DEPLOY_CHANNEL_ID     optional test channel read the same way (e.g.
+                                  #fake_deployment_requests); blank = off
      • READY_WINDOW_DAYS          days of #axo-assignments threads to watch (14)
      • READY_NOTIFY_MAX_HOURS     don't post signals older than this (24)
    ============================================================ */
@@ -418,6 +420,8 @@ function slackPermalink_(channel, ts, threadTs) {
 /* Apply ready signals to the AXOs tab and post the ones that are news.
    `threadSeen` advances each thread's ThreadReplyTs so replies aren't re-read.
    Returns the AXO numbers whose readiness changed. */
+// A second ready signal this long after the last one counts as a redeploy even on the same system.
+var REDEPLOY_GAP_MIN = 30;
 function applyReadiness_(signals, threadSeen, opts) {
   opts = opts || {};
   var changed = [], posts = [];
@@ -435,6 +439,11 @@ function applyReadiness_(signals, threadSeen, opts) {
       if (r && Number(t.ts) > Number(r.ThreadReplyTs || 0)) { r.ThreadReplyTs = t.ts; dirty[t.axoNumber] = true; }
     });
 
+    var lastAssign = {};
+    readRows_(ASSIGN_SHEET, ASSIGN_HEADERS).forEach(function (x) {
+      if (String(x.CreatedAt) > String(lastAssign[x.AxoNumber] || '')) lastAssign[x.AxoNumber] = String(x.CreatedAt);
+    });
+    var cleared = [];
     var init = !!prop_('READY_INIT');
     var maxAge = Number(prop_('READY_NOTIFY_MAX_HOURS') || 24) * 3600;
     var byAxo = {};
@@ -457,6 +466,18 @@ function applyReadiness_(signals, threadSeen, opts) {
       }
       var news = sig.stage !== r.Readiness || system !== r.ReadySystem ||
         mine.some(function (u) { return /^Failed/.test(u.Status) && String(u.CreatedAt) > String(r.ReadyAt || ''); });
+      // A redeploy (another ready signal after an earlier one, initial or develop) sends the AXO
+      // back to Ready to test: the QAs it was assigned to before are cleared (Tessa, 2026-12-10).
+      var hadSignal = !!r.Readiness && !!r.ReadyTs;
+      var redeploy = hadSignal && (news || Number(sig.ts) - Number(r.ReadyTs) > REDEPLOY_GAP_MIN * 60);
+      var sigIso = tsToIso_(sig.ts);
+      var fresh = init && !opts.silent && Date.now() / 1000 - Number(sig.ts) <= maxAge;
+      if (redeploy && fresh && jsonList_(r.AssignedQAs).length && String(lastAssign[num] || '') < sigIso) {
+        cleared.push({ axoNumber: num, was: jsonList_(r.AssignedQAs), stage: sig.stage, system: system });
+        r._cleared = jsonList_(r.AssignedQAs);
+        r.AssignedQAs = '';
+      }
+      if (redeploy) news = true;
       r.Readiness = sig.stage; r.ReadySystem = system; r.ReadyTs = sig.ts; r.ReadyAt = tsToIso_(sig.ts);
       r.ReadySource = sig.link || ''; r.ReadyBy = sig.by || ''; r.ReadyNote = sig.note || '';
       dirty[num] = true;
@@ -472,10 +493,19 @@ function applyReadiness_(signals, threadSeen, opts) {
       var r = rows[num];
       sh.getRange(r._row, 1, 1, AXO_HEADERS.length).setValues([rowValues_(r, AXO_HEADERS)]);
     });
+    if (cleared.length) {
+      var ash = sheet_(ASSIGN_SHEET, ASSIGN_HEADERS), now = nowIso_();
+      ash.getRange(ash.getLastRow() + 1, 1, cleared.length, ASSIGN_HEADERS.length).setNumberFormat('@').setValues(cleared.map(function (c) {
+        return rowValues_({ Id: Utilities.getUuid(), AxoNumber: c.axoNumber, By: 'Tracker', AssignedTo: '[]',
+          Note: 'Redeployed for ' + (c.stage === 'develop' ? 'Develop' : 'Initial') + ' testing' + (c.system ? ' in ' + c.system : '') +
+            '; cleared ' + c.was.join(', ') + ' so it is back in Ready to test.', CreatedAt: now }, ASSIGN_HEADERS);
+      }));
+    }
     if (!init && !opts.silent) setProp_('READY_INIT', nowIso_());
   } finally {
     lock.releaseLock();
   }
+  if (cleared.length) console.log('Redeployed, QA cleared: ' + cleared.map(function (c) { return c.axoNumber + ' (was ' + c.was.join(', ') + ')'; }).join('; '));
 
   if (posts.length) {
     var trackerUrl = '';
@@ -579,6 +609,7 @@ function readyMessage_(r, trackerUrl, qas) {
     (r.Priority ? ' · ' + slackEsc_(String(r.Priority).split(/[\s(]/)[0].toUpperCase()) : '');
   var said = r.ReadyNote ? '_' + slackEsc_(r.ReadyBy || 'Dev') + ': "' + slackEsc_(r.ReadyNote) + '"_' : '';
   var who = dev && qas && qas.length ? 'Tested earlier by ' + slackEsc_(qas.join(', ')) : '';
+  if (r._cleared && r._cleared.length) who = (who ? who + ' · ' : '') + 'Redeployed: ' + slackEsc_(r._cleared.join(', ')) + ' unassigned, back in Ready to test';
   var links = [];
   if (/^https?:\/\//.test(String(r.ReadySource || ''))) links.push('<' + r.ReadySource + '|See the message>');
   if (trackerUrl) links.push('<' + trackerUrl + '|Open the tracker>');
@@ -591,9 +622,26 @@ function readyMessage_(r, trackerUrl, qas) {
 /* #npd-cloud-testing: deploy requests that name an AXO and a system count
    once a reply confirms the deploy. Errors are recorded, never thrown, so
    the main sync keeps working without this channel. */
+/* Channels read as deploy-request channels: #npd-cloud-testing, plus an
+   optional test channel (TEST_DEPLOY_CHANNEL_ID, e.g. #fake_deployment_requests
+   for the team to try the tracker; Tessa, 2026-12-10). Clear that property to
+   stop reading it. */
+function deployChannels_() {
+  var out = [];
+  var main = prop_('CLOUD_TESTING_CHANNEL_ID'), test = prop_('TEST_DEPLOY_CHANNEL_ID');
+  if (main) out.push({ id: main, label: '#npd-cloud-testing', seenKey: 'CLOUD_SEEN' });
+  if (test && test !== main) out.push({ id: test, label: '#' + (prop_('TEST_DEPLOY_CHANNEL_NAME') || 'fake_deployment_requests'), seenKey: 'CLOUD_SEEN_TEST' });
+  return out;
+}
+
 function syncCloudTesting_() {
-  var channel = prop_('CLOUD_TESTING_CHANNEL_ID');
-  if (!channel) return [];
+  var out = [];
+  deployChannels_().forEach(function (c) { out = out.concat(syncDeployChannel_(c)); });
+  return out;
+}
+
+function syncDeployChannel_(c) {
+  var channel = c.id;
   try {
     var days = Number(prop_('CLOUD_WINDOW_DAYS') || 3);
     var oldest = Date.now() / 1000 - days * 86400;
@@ -604,7 +652,7 @@ function syncCloudTesting_() {
       cursor = (page.response_metadata && page.response_metadata.next_cursor) || '';
     } while (cursor);
     var seen = {};
-    try { seen = JSON.parse(prop_('CLOUD_SEEN') || '{}'); } catch (e) {}
+    try { seen = JSON.parse(prop_(c.seenKey) || '{}'); } catch (e) {}
     var signals = [];
     messages.forEach(function (msg) {
       var text = msg.text || (msg.blocks ? blocksToText(msg.blocks) : '');
@@ -620,20 +668,21 @@ function syncCloudTesting_() {
       nums.forEach(function (n) {
         signals.push({
           axoNumber: n, stage: readyStageFor_(system), system: system, ts: ok.ts,
-          by: (names[ok.user] || ok.user || 'Dev') + ' in #npd-cloud-testing',
+          by: (names[ok.user] || ok.user || 'Dev') + ' in ' + c.label,
           note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140),
           link: slackPermalink_(channel, ok.ts, msg.ts)
         });
       });
     });
     Object.keys(seen).forEach(function (ts) { if (Number(ts) < oldest) delete seen[ts]; });
-    setProp_('CLOUD_SEEN', JSON.stringify(seen));
+    setProp_(c.seenKey, JSON.stringify(seen));
     setProp_('CLOUD_LAST_ERROR', '');
     return applyReadiness_(signals, [], {});
   } catch (e) {
     var msg = /missing_scope/.test(e.message)
-      ? 'The Slack token cannot read #npd-cloud-testing. Add channels:history under User Token Scopes in api.slack.com/apps > NPD QA Tracker, reinstall, and paste the new token into SLACK_USER_TOKEN.'
-      : e.message;
+      ? 'The Slack token cannot read ' + c.label + '. Add channels:history under User Token Scopes in api.slack.com/apps > NPD QA Tracker, reinstall, and paste the new token into SLACK_USER_TOKEN.'
+      : /not_in_channel|channel_not_found/.test(e.message) ? c.label + ': the Slack account behind SLACK_USER_TOKEN must be a member of the channel, and the ID must be the C…/G… channel ID (' + e.message + ').'
+      : c.label + ': ' + e.message;
     setProp_('CLOUD_LAST_ERROR', JSON.stringify({ at: nowIso_(), error: msg }));
     console.warn('cloud-testing sync: ' + msg);
     return [];
@@ -642,17 +691,20 @@ function syncCloudTesting_() {
 
 /* Run from the editor to check #npd-cloud-testing access and what would match. */
 function testCloudTestingConnection() {
-  var channel = prop_('CLOUD_TESTING_CHANNEL_ID');
-  if (!channel) throw new Error('Set CLOUD_TESTING_CHANNEL_ID in Script Properties first (the C… ID of #npd-cloud-testing).');
-  var hist;
-  try { hist = slackApi_('conversations.history', { channel: channel, limit: 50 }); }
-  catch (e) {
-    if (/missing_scope/.test(e.message)) throw new Error('Token lacks channels:history. Add it under User Token Scopes, reinstall the app, and update SLACK_USER_TOKEN.');
-    throw e;
-  }
-  var hits = (hist.messages || []).filter(function (m) { return axoNumbersIn(m.text || '').length && deployTargetSystem(m.text || ''); });
-  console.log('Read ' + (hist.messages || []).length + ' messages; ' + hits.length + ' deploy requests name an AXO and a system.');
-  hits.forEach(function (m) { console.log(axoNumbersIn(m.text).join(',') + ' → ' + deployTargetSystem(m.text) + ' · ' + (m.reply_count || 0) + ' replies'); });
+  var chans = deployChannels_();
+  if (!chans.length) throw new Error('Set CLOUD_TESTING_CHANNEL_ID (and optionally TEST_DEPLOY_CHANNEL_ID) in Script Properties first.');
+  chans.forEach(function (c) {
+    var hist;
+    try { hist = slackApi_('conversations.history', { channel: c.id, limit: 50 }); }
+    catch (e) {
+      if (/missing_scope/.test(e.message)) throw new Error('Token lacks channels:history (public) or groups:history (private). Add it under User Token Scopes, reinstall the app, and update SLACK_USER_TOKEN.');
+      if (/not_in_channel|channel_not_found/.test(e.message)) throw new Error(c.label + ': join the channel with the Slack account behind SLACK_USER_TOKEN and check the ID (' + e.message + ').');
+      throw e;
+    }
+    var hits = (hist.messages || []).filter(function (m) { return axoNumbersIn(m.text || '').length && deployTargetSystem(m.text || ''); });
+    console.log(c.label + ': read ' + (hist.messages || []).length + ' messages; ' + hits.length + ' deploy requests name an AXO and a system.');
+    hits.forEach(function (m) { console.log('  ' + axoNumbersIn(m.text).join(',') + ' → ' + deployTargetSystem(m.text) + ' · ' + (m.reply_count || 0) + ' replies'); });
+  });
 }
 
 /* Run from the editor to post one sample ready message for the newest ready AXO. */

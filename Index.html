@@ -72,6 +72,8 @@
           <option value="updated">Sort: last update</option>
           <option value="status">Sort: status</option>
           <option value="axo">Sort: newest AXO</option>
+          <option value="closed">Sort: recently closed</option>
+          <option value="ready">Sort: priority, then newest ready</option>
         </select>
       </div>
       <div class="cards" id="cards"><div class="loading">Loading…</div></div>
@@ -150,7 +152,7 @@
     <div class="dlg-body howto">
       <ol>
         <li>Pick your name at the top right. It is remembered on this browser.</li>
-        <li>Open the AXO you worked on. <b>Needs a QA</b> lists AXOs nobody has touched yet, and <b>My AXOs</b> lists the ones assigned to you, or that you have updated when nobody is assigned.</li>
+        <li>Open the AXO you worked on. <b>Ready to test</b> lists AXOs a dev marked ready that have no QA yet (highest priority first), <b>Assigned to a QA</b> the ones someone picked up, <b>Newly created</b> AXOs not ready yet, and <b>My AXOs</b> lists the ones assigned to you, or that you have updated when nobody is assigned.</li>
         <li>To give an AXO to another QA, open it and click <b>Assign</b> (or <b>Reassign</b>) next to QA. Tick one or more names; untick yourself to hand it over. The change shows in the history.</li>
         <li>In the panel, pick a status, check the shift date and shift, write your notes, add any test file links, and save. Every update is kept as history.</li>
         <li><b>Shift handover</b> (left rail) shows what the last shift updated, open items first. <b>Post to Slack</b> there sends the still-open list to #endorsement-npd-qa after you check a preview. <b>Going stale</b> lists active AXOs with no update in the last 2 shifts.</li>
