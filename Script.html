@@ -118,11 +118,14 @@
   }
   function prioClass(p) {
     // Judge by the first word: the workflow prints e.g. "HIGH (showstopper/blocker/urgent)".
+    // Values seen (2026-12): CRITICAL, BUG - CRITICAL, BUG, HIGH (showstopper/blocker/urgent), MEDIUM, LOW, NEW FEATURE.
     var s = String(p || '').toLowerCase().replace(/^[^a-z0-9]+/, '');
-    if (/^(urgent|critical|blocker|p0)/.test(s)) return 'Urgent';
+    if (/^(urgent|critical|blocker|p0)/.test(s) || /^bug\b.*\bcritical\b/.test(s)) return 'Critical';
+    if (/^bug\b/.test(s)) return 'Bug';
     if (/^(high|p1)/.test(s)) return 'High';
     if (/^(med|normal|p2)/.test(s)) return 'Medium';
     if (/^(low|p3|p4)/.test(s)) return 'Low';
+    if (/^new\s*feature/.test(s)) return 'Feature';
     return '';
   }
   /* "Nov 14, 2026, 5:23 AM" in Manila time; '' when the value isn't a full timestamp. */
@@ -149,12 +152,13 @@
     var base = S.data.slack && S.data.slack.threadBase, ts = String(a.slackTs || '');
     return base && /^\d+\.\d+$/.test(ts) ? base + ts.replace('.', '') : '';
   }
-  function shortPrio(p) { var w = String(p || '').trim().split(/[\s(]/)[0]; return w || String(p || ''); }
+  function shortPrio(p) { if (prioClass(p) === 'Critical') return 'Critical'; if (prioClass(p) === 'Feature') return 'Feature'; var w = String(p || '').trim().split(/[\s(]/)[0]; return w || String(p || ''); }
   // Sort by status: most in need of attention first, passed last.
   var STATUS_ORDER = ['Urgent/High Prio', 'Blocked', 'Failed - Develop/Deployment', 'Failed - Initial', '',
     'In Progress', 'Needs Monitoring', 'Passed - Initial', 'Passed - Develop/Deployment'];
   function statusRank(a) { var i = STATUS_ORDER.indexOf(a.status || ''); return i < 0 ? 4 : i; }
-  var PRIO_RANK = { Urgent: 0, High: 1, Medium: 2, Low: 3, '': 4 };
+  // Glenn (2026-12-11): Critical, then Bug, then High at the top of Ready to test.
+  var PRIO_RANK = { Critical: 0, Bug: 1, High: 2, Medium: 3, Low: 4, Feature: 5, '': 6 };
 
   /* ---------- derive ---------- */
   function derive() {
@@ -177,7 +181,12 @@
       a.assignments.sort(function (x, y) { return (y.createdAt || '').localeCompare(x.createdAt || ''); });
       // Who owns it now: the QAs it is assigned to, else everyone who updated it.
       a.assigned = a.assignedQas || [];
-      a.owners = a.assigned.length ? a.assigned.slice() : a.qas.slice();
+      // When an AXO's QAs were cleared (a redeploy, or someone unassigned them) after their last
+      // update, it has no owner until someone picks it up again: it leaves their My AXOs (Glenn, 2026-12-11).
+      var lastUp = a.updates.reduce(function (m, u) { return (u.createdAt || '') > m ? u.createdAt : m; }, '');
+      var lastAsg = a.assignments[0];
+      a.unowned = !a.assigned.length && !!lastAsg && !(lastAsg.assignedTo || []).length && (lastAsg.createdAt || '') > lastUp;
+      a.owners = a.assigned.length ? a.assigned.slice() : a.unowned ? [] : a.qas.slice();
       a.prio = prioClass(a.priority);
       a.closed = a.state === 'Closed';
       a.dueIn = a.dueDate ? Math.round((new Date(a.dueDate + 'T00:00:00Z') - new Date(today + 'T00:00:00Z')) / 864e5) : null;
@@ -186,6 +195,8 @@
       a.stale = !a.closed && a.shiftsSince !== null && a.shiftsSince > STALE_SHIFTS;
       // Ready for QA: a dev/BA signal with no QA update logged since.
       a.readyNow = !a.closed && !!a.readiness && !a.updates.some(function (u) { return (u.createdAt || '') > (a.readyAt || ''); });
+      // In Ready to test (ready, nobody assigned): nobody's AXO until a QA picks it up.
+      if (a.readyNow && !a.assigned.length) a.owners = [];
       a.lastKey = a.latest ? a.latest.shiftDate + shiftRank(a.latest.shift) + a.latest.createdAt : '';
     });
     S.byNum = byNum;
@@ -261,7 +272,7 @@
     sel.removeAttribute('data-want');
   }
   function renderToolbar() {
-    fillSelect($('f-prio'), [['', 'Any priority'], ['Urgent', 'Urgent'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['(none)', 'Not set']]);
+    fillSelect($('f-prio'), [['', 'Any priority'], ['Critical', 'Critical'], ['Bug', 'Bug'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['Feature', 'New feature'], ['(none)', 'Not set']]);
     var clients = {}; all().forEach(function (a) { if (a.client) clients[a.client] = 1; });
     fillSelect($('f-client'), [['', 'Any client']].concat(Object.keys(clients).sort().map(function (c) { return [c, c]; })));
   }
@@ -287,7 +298,7 @@
       else if (sort === 'prio') r = PRIO_RANK[x.prio] - PRIO_RANK[y.prio] || (x.dueIn === null ? 1e9 : x.dueIn) - (y.dueIn === null ? 1e9 : y.dueIn);
       else if (sort === 'updated') r = (y.lastKey || '').localeCompare(x.lastKey || '');
       else if (sort === 'closed') r = (y.closedAt || '').localeCompare(x.closedAt || '');
-      // Ready to test: Urgent/High first, then Medium, Low, unset; newest to become ready first within each.
+      // Ready to test: Critical, Bug, High, then Medium, Low, New feature, unset; newest to become ready first within each.
       else if (sort === 'ready') r = PRIO_RANK[x.prio] - PRIO_RANK[y.prio] || (y.readyAt || '').localeCompare(x.readyAt || '');
       else if (sort === 'status') r = statusRank(x) - statusRank(y) || (x.dueIn === null ? 1e9 : x.dueIn) - (y.dueIn === null ? 1e9 : y.dueIn);
       return r || Number(y.axoNumber) - Number(x.axoNumber);
@@ -824,7 +835,7 @@
     try { p = JSON.parse(store('npdqa.view') || 'null'); } catch (e) {}
     if (!p) { S.queue = me() ? 'ready' : 'active'; return; }
     S.queue = p.queue === 'needs' ? 'ready' : p.queue || 'active'; S.qa = p.qa || '';
-    if (p.prio) $('f-prio').setAttribute('data-want', p.prio);
+    if (p.prio) $('f-prio').setAttribute('data-want', p.prio === 'Urgent' ? 'Critical' : p.prio);
     if (p.client) $('f-client').setAttribute('data-want', p.client);
     if (p.sort && p.sort !== 'closed' && p.sort !== 'ready') { $('f-sort').value = p.sort; S.sort = p.sort; }
     if (p.sorts) Object.keys(S.sorts).forEach(function (k) { if (p.sorts[k]) S.sorts[k] = p.sorts[k]; });

@@ -241,9 +241,9 @@ function readyFake(posts, history, replies, cloud = {}) {
     const ch = u.searchParams.get('channel');
     if (m === 'auth.test') return { body: { ok: true, url: 'https://acme.slack.com/' } };
     if (m === 'users.info') return { body: { ok: true, user: { profile: { display_name: { U1: 'Maria', U2: 'Alfred - NPD', U3: 'Norma - QA', U4: 'Matt - NPD' }[u.searchParams.get('user')] || 'Someone' } } } };
-    if (m === 'conversations.history') return { body: { ok: true, messages: ch === 'C9' ? (cloud.history || []) : history() } };
+    if (m === 'conversations.history') return { body: { ok: true, messages: ch === 'C9' ? (cloud.history || []) : ch === 'G7' ? (cloud.php || []) : history() } };
     if (m === 'conversations.replies') {
-      const src = ch === 'C9' ? (cloud.replies || {}) : replies;
+      const src = ch === 'C9' || ch === 'G7' ? (cloud.replies || {}) : replies;
       return { body: { ok: true, messages: [{ ts: u.searchParams.get('ts') }].concat(src[u.searchParams.get('ts')] || []) } };
     }
     return { body: { ok: false, error: 'unknown_method' } };
@@ -670,6 +670,32 @@ t('test deploy channel (TEST_DEPLOY_CHANNEL_ID) is read like #npd-cloud-testing'
   assert.strictEqual(ready.length, 1);
   assert.ok(/Initial testing in 1003/.test(ready[0]) && /in #fake_deployment_requests/.test(ready[0]), ready[0]);
   assert.ok(g.props.CLOUD_SEEN_TEST && !g.props.CLOUD_SEEN);
+});
+
+t('#php-client-deployment-updates: a deployed reply on a develop merge request makes it ready in 8080', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', PHP_DEPLOY_CHANNEL_ID: 'G7', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], dev = ts(90), qual = ts(80);
+  const cloud = {
+    php: [
+      { ts: dev, bot_id: 'B1', text: '<@U1> requested approval from <@U1> for merging into develop\n• Axo 15786 Bug AXO: Net Value not populating\n• https://git.erp-is.com/x/-/merge_requests/557', reply_count: 1, latest_reply: ts(85) },
+      { ts: qual, bot_id: 'B1', text: '<@U1> requested approval from <@U1> for merging into quality\n• Axo 15790 Quality Update', reply_count: 1, latest_reply: ts(5) }
+    ],
+    replies: {
+      [dev]: [{ ts: ts(85), bot_id: 'B1', text: 'Merged, <@U1>\n<@U1> clicked Mark as deployed' }],
+      [qual]: [{ ts: ts(5), bot_id: 'B1', text: 'Deployed to server, please test your changes <@U1>' }]
+    }
+  };
+  g.setFetch(readyFake(posts, () => [{ ts: ts(300), text: post(15786) }, { ts: ts(299), text: post(15790) }], {}, cloud));
+  g.ctx.syncSlack();
+  assert.ok(!posts.some((p) => /is ready for/.test(p))); // merged only; quality merge ignored
+  cloud.replies[dev].push({ ts: ts(10), bot_id: 'B1', username: 'Deployment Merge Request', text: 'Deployed to server, please test your changes <@U1>' },
+    { ts: ts(9), user: 'U4', text: '<@U3> for testing' });
+  cloud.php[0].reply_count = 3; cloud.php[0].latest_reply = ts(9);
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1, ready.join('\n'));
+  assert.ok(/AXO 15786 is ready for Develop testing in 8080/.test(ready[0]) && /#php-client-deployment-updates/.test(ready[0]) && /archives\/G7\/p/.test(ready[0]), ready[0]);
+  assert.ok(g.props.PHP_DEPLOY_SEEN);
 });
 
 console.log(n + ' tests passed');

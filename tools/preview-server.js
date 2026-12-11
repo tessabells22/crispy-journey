@@ -21,11 +21,11 @@ const day = (n) => new Date(Date.now() + n * 864e5 + 8 * 3600e3).toISOString().s
 const demo = [
   ['15611', '[Frontend] - Bug AXO: OTM: Importer Details Change after Ship Confirmation (dummy)', 'High', 'Acme Freight', 1, 'Marco V'],
   ['15622', '[Backend] - Feature AXO: Carrier rate refresh on re-rate (dummy)', 'Urgent', 'Globex', -1, 'Angela C'],
-  ['15630', '[Frontend] - Bug AXO: Label preview cut off on A6 (dummy)', 'Medium', 'Initech', 4, ''],
+  ['15630', '[Frontend] - Bug AXO: Label preview cut off on A6 (dummy)', 'BUG - CRITICAL', 'Initech', 4, ''],
   ['15641', '[Backend] - Bug AXO: Duplicate tracking numbers on split shipments (dummy)', 'High', 'Acme Freight', 2, 'Rafael D'],
   ['15655', '[Frontend] - Story AXO: Bulk print packing slips (dummy)', 'Low', 'Umbrella', 9, 'Marco V'],
   ['15660', '[Backend] - Bug AXO: Customs value rounding (dummy)', 'Medium', 'Globex', 6, 'Angela C'],
-  ['15672', '[Frontend] - Bug AXO: Address validation message overlaps button (dummy)', 'Low', 'Initech', 12, ''],
+  ['15672', '[Frontend] - Bug AXO: Address validation message overlaps button (dummy)', 'BUG', 'Initech', 12, ''],
   ['15688', '[Backend] - Bug AXO: Freight class missing on LTL quote (dummy)', 'High', 'Umbrella', 3, 'Rafael D']
 ];
 demo.forEach(([num, title, prio, client, due, dev]) => {
@@ -50,7 +50,9 @@ g.applyReadiness_([
   sig('15672', 'initial', '1006', 20, 'Alfred - NPD', 'ready for testing in 1006.'),
   sig('15688', 'develop', '8080', 45, 'Matt - NPD in #npd-cloud-testing', 'this is deployed boss @Riza - RnD'),
   sig('15630', 'develop', '8080', 90, 'Pam - BA', 'Ok to move to Develop'),
-  sig('15611', 'initial', '1003', 3000, 'Alfred - NPD', 'deployed to 1003')
+  sig('15611', 'initial', '1003', 3000, 'Alfred - NPD', 'deployed to 1003'),
+  sig('15641', 'develop', '8080', 30, 'Deployment Merge Request in #php-client-deployment-updates', 'Deployed to server, please test your changes'),
+  sig('15655', 'initial', '1002', 25, 'Alfred - NPD', 'ready for testing in 1002')
 ], [], { silent: true });
 
 http.createServer((req, res) => {

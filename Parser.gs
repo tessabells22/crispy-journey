@@ -365,6 +365,26 @@ function isDeployedReply(text) {
   return /\b(deployed|done|updated|completed|live)\b/i.test(s) || /\bfyi\b[^\n]*@/i.test(s);
 }
 
+/* #php-client-deployment-updates: the "Deployment Merge Request" GitLab
+   workflow posts "@Dev requested approval from @Dev for merging into develop"
+   with lines like "Axo 15786 Bug AXO: ..." or "Bugfix/axo 15766: ...".
+   Its thread then gets "Merged", "Deployed to server, please test your
+   changes" and often the dev's "@Ervin - QA for testing". A develop merge is
+   a Develop round in 8080. Merges into quality (or anything else) don't count. */
+function mergeRequestTarget(text) {
+  return /\bmerging\s+into\s+develop\b/i.test(cleanSlackText(text)) ? '8080' : '';
+}
+
+/* A thread reply on a develop merge request that says it is on the server
+   and ready for QA. "Merged" alone and the "clicked Mark as deployed" button
+   note don't count; the "Deployed to server" reply that follows does. */
+function isMergeDeployedReply(text) {
+  var s = cleanSlackText(text).replace(/clicked\s+mark\s+as\s+\w+/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!s || /\?\s*$/.test(s)) return false;
+  if (/\b(not|isn'?t|yet|will|once|until|pending|failed|error|revert(ed)?)\b/i.test(s)) return false;
+  return /\bdeployed\b|\bplease test\b|\b(for|ready for|ok to|good to) (qa|test(ing)?)\b/i.test(s);
+}
+
 function readinessLabel(stage, system) {
   if (stage === 'initial') return 'Ready: Initial' + (system ? ' · ' + system : '');
   if (stage === 'develop') return 'Ready: Develop · ' + (system || '8080');
@@ -439,7 +459,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseAxoPost: parseAxoPost, mergeAxo: mergeAxo,
     legacyUpdatesFrom: legacyUpdatesFrom, latestUpdate: latestUpdate, closesAxo: closesAxo,
     parseReadySignal: parseReadySignal, isAssignTesterPing: isAssignTesterPing, axoNumbersIn: axoNumbersIn,
-    deployTargetSystem: deployTargetSystem, isDeployedReply: isDeployedReply, readinessLabel: readinessLabel,
+    deployTargetSystem: deployTargetSystem, isDeployedReply: isDeployedReply, mergeRequestTarget: mergeRequestTarget, isMergeDeployedReply: isMergeDeployedReply, readinessLabel: readinessLabel,
     parseQaSlackUpdate: parseQaSlackUpdate, qaShiftFor: qaShiftFor, slackLinks: slackLinks
   };
 }
