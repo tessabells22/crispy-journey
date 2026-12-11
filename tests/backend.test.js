@@ -331,6 +331,20 @@ t('ready-for-QA: #npd-cloud-testing counts once the deploy is confirmed, and rep
   assert.ok(!g2.props.SLACK_LAST_ERROR);
 });
 
+t('ready-for-QA: a #npd-cloud-testing reply naming its own system wins over the request (AXO 15792)', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', CLOUD_TESTING_CHANNEL_ID: 'C9', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [];
+  const history = [{ ts: ts(300), text: post(15792) }];
+  const req = ts(200);
+  const cloud = { history: [{ ts: req, user: 'U1', text: 'requesting to update 8080 ```AXO 15792 [2774] - [Frontend] - UPS Trade Direct```', reply_count: 1, latest_reply: ts(10) }],
+    replies: { [req]: [{ ts: ts(10), user: 'U4', text: 'Boss <@U1> fyi, Deployed `feature/axo-15792` to 1003 as well, <https://erp-is.slack.com/archives/C092DNB79A9/p1797011309591069>' }] } };
+  g.setFetch(readyFake(posts, () => history, {}, cloud));
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  assert.ok(/AXO 15792 is ready for Initial testing in 1003/.test(ready[0]), ready[0]);
+});
+
 t('ready-for-QA: closed AXOs are ignored and a re-deploy after a fail posts again', () => {
   const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
   const posts = [], p1 = ts(100), p2 = ts(90);

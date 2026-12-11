@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-11.2';
+var BUILD = '2026-12-11.3';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -680,10 +680,14 @@ function syncDeployChannel_(c) {
       var ok = replies.filter(function (r) { return isOk(r.text || (r.blocks ? blocksToText(r.blocks) : '')); })[0];
       seen[msg.ts] = msg.latest_reply || (replies.length ? replies[replies.length - 1].ts : msg.ts);
       if (!ok) return;
+      // The confirming reply's own system wins over the request's: a request for 8080
+      // answered "Deployed feature/axo-15792 to 1003 as well" is Initial in 1003 (Tessa, 2026-12-11).
+      var okSystem = c.merge ? '' : deployTargetSystem(ok.text || (ok.blocks ? blocksToText(ok.blocks) : ''));
+      var sys = okSystem || system;
       var names = userNames_([ok.user].concat(mentionIds_(ok.text)).filter(Boolean));
       nums.forEach(function (n) {
         signals.push({
-          axoNumber: n, stage: readyStageFor_(system), system: system, ts: ok.ts,
+          axoNumber: n, stage: readyStageFor_(sys), system: sys, ts: ok.ts,
           by: (names[ok.user] || ok.username || (ok.bot_profile && ok.bot_profile.name) || ok.user || 'Dev') + ' in ' + c.label,
           note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140),
           link: slackPermalink_(channel, ok.ts, msg.ts)

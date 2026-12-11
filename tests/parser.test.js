@@ -203,6 +203,9 @@ t('#npd-cloud-testing: AXO numbers, target system, deploy confirmation', () => {
   assert.deepStrictEqual(Array.from(P.axoNumbersIn('deploy Coleto Dev DB to 1002')), []);
   assert.strictEqual(P.deployTargetSystem('requesting to deploy `bugfix/axo-15766` to 1001'), '1001');
   assert.strictEqual(P.deployTargetSystem('requesting to update 8080'), '8080');
+  // AXO 15792: the confirming reply named 1003; its permalink's digits are not a system.
+  assert.strictEqual(P.deployTargetSystem('Boss <@U1|Rein - NPD> fyi, Deployed `feature/axo-15792` to 1003 as well, <https://erp-is.slack.com/archives/C092DNB79A9/p1797011309591069>'), '1003');
+  assert.strictEqual(P.deployTargetSystem('see <https://x.slack.com/archives/C1/p1797010080123456>'), '');
   assert.ok(P.isDeployedReply('this is deployed boss <@U1|Riza - RnD>'));
   assert.ok(P.isDeployedReply('fyi <@U2|Christopher - QA> <@U3|Norma - QA>'));
   assert.ok(!P.isDeployedReply('will deploy later'));
