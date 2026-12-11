@@ -451,7 +451,7 @@ t('threads: new AXO post is the parent; ready alert, QA update and assignment re
   g.ctx.apiAddUpdate({ axoNumber: '16600', qa: 'Glenn', shiftDate: '2026-12-09', shift: 'Night', status: 'Failed - Initial', notes: 'Save button 500s\nsee video', files: [{ name: 'Video', url: 'https://drive.google.com/v' }] });
   const up = posts[2];
   assert.strictEqual(up.thread_ts, posts[0].ts);
-  assert.ok(/:x: \*Failed - Initial\* · Glenn · Dec 9 Night shift/.test(up.text) && /> Save button 500s\n> see video/.test(up.text) && /<https:\/\/drive.google.com\/v\|Video>/.test(up.text), up.text);
+  assert.ok(/:x: \*AXO 16600 · Failed - Initial\* · Glenn · Dec 9 Night shift/.test(up.text) && /> Save button 500s\n> see video/.test(up.text) && /<https:\/\/drive.google.com\/v\|Video>/.test(up.text), up.text);
 
   const d = plain(g.ctx.apiAssignAxo('16600', 'Glenn', ['Norma'], 'Please retest on Day shift'));
   const as = posts[3];
@@ -492,6 +492,23 @@ t('threads: an AXO posted earlier by the webhook replies under that post, else g
   assert.strictEqual(posts[2].thread_ts, posts[1].ts);
   g.ctx.apiAddUpdate({ axoNumber: '16701', qa: 'Norma', shiftDate: '2026-12-09', shift: 'Day', status: 'Passed - Initial', notes: '' });
   assert.strictEqual(posts.length, 4); assert.strictEqual(posts[3].thread_ts, posts[1].ts);
+});
+
+t('threads: a thread ts that Sheets turned into a number is looked up again, so the update still goes in the thread', () => {
+  const g = loadGas({ props: threadProps() });
+  addAxo(g, post(16710));
+  const sh = g.ss.getSheetByName('AXOs');
+  const row = g.ctx.readRows_('AXOs', g.ctx.AXO_HEADERS).find((r) => r.AxoNumber === '16710');
+  // What the live sheet holds: 1764000000.000123 stored as a number, cut to 15 digits.
+  sh.getRange(row._row, g.ctx.AXO_HEADERS.indexOf('QaThreadTs') + 1).setValue(1764000000.00012);
+  const posts = [];
+  g.setFetch(threadFake(posts, () => [], {}, [{ ts: '1764000000.000123', bot_id: 'B1', text: ':new: *New AXO 16710* · HIGH\nThing' }]));
+  g.ctx.apiAddUpdate({ axoNumber: '16710', qa: 'Glenn', shiftDate: '2026-12-11', shift: 'Night', status: 'Blocked', notes: 'Unable to ship using Fedex.' });
+  assert.strictEqual(posts.length, 1, JSON.stringify(posts));
+  assert.strictEqual(posts[0].thread_ts, '1764000000.000123');
+  assert.ok(/^:warning: \*AXO 16710 · Blocked\* · Glenn · Dec 11 Night shift/.test(posts[0].text), posts[0].text);
+  const a = plain(g.ctx.apiBootstrap()).axos.find((x) => x.axoNumber === '16710');
+  assert.strictEqual(a.qaThreadTs, '1764000000.000123');
 });
 
 t('threads: QA updates are not posted with only a webhook or with THREAD_QA_UPDATES=off; Slack errors never fail a save', () => {

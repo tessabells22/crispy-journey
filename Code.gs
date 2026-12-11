@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-11.1';
+var BUILD = '2026-12-11.2';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -197,6 +197,7 @@ function upsertAxos_(incoming, source) {
         if (JSON.stringify(axoToRow_(merged)) === JSON.stringify(axoToRow_(before))) return;
         merged.updatedAt = now;
         sh.getRange(existingRow._row, 1, 1, AXO_HEADERS.length)
+          .setNumberFormat('@')
           .setValues([rowValues_(axoToRow_(merged), AXO_HEADERS)]);
         byNum[inc.axoNumber] = Object.assign({ _row: existingRow._row }, axoToRow_(merged));
         updated.push(inc.axoNumber);
@@ -494,7 +495,7 @@ function applyReadiness_(signals, threadSeen, opts) {
 
     Object.keys(dirty).forEach(function (num) {
       var r = rows[num];
-      sh.getRange(r._row, 1, 1, AXO_HEADERS.length).setValues([rowValues_(r, AXO_HEADERS)]);
+      sh.getRange(r._row, 1, 1, AXO_HEADERS.length).setNumberFormat('@').setValues([rowValues_(r, AXO_HEADERS)]);
     });
     if (cleared.length) {
       var ash = sheet_(ASSIGN_SHEET, ASSIGN_HEADERS), now = nowIso_();
@@ -954,7 +955,9 @@ function saveQaThreadTs_(axoNumber, ts) {
   lock.waitLock(30000);
   try {
     var row = readRows_(AXO_SHEET, AXO_HEADERS).filter(function (r) { return r.AxoNumber === String(axoNumber); })[0];
-    if (row) sheet_(AXO_SHEET, AXO_HEADERS).getRange(row._row, AXO_HEADERS.indexOf('QaThreadTs') + 1).setValue(String(ts));
+    // Text format first: as a number, Sheets keeps only 15 digits and the ts
+    // (e.g. 1796933148.961359) loses its last digit, so replies miss the thread.
+    if (row) sheet_(AXO_SHEET, AXO_HEADERS).getRange(row._row, AXO_HEADERS.indexOf('QaThreadTs') + 1).setNumberFormat('@').setValue(String(ts));
   } finally { lock.releaseLock(); }
 }
 
@@ -983,8 +986,13 @@ function existingParents_() {
 }
 
 /* The ts to reply under for this AXO row, posting a parent if there is none. */
+/* A real Slack ts always has 6 decimals. Ones saved as numbers (before the
+   text-format fix) were cut to 15 digits; Slack then ignores thread_ts and
+   posts top-level, so those are looked up again in the channel. */
+function validTs_(ts) { return /^\d{9,}\.\d{6}$/.test(String(ts || '')); }
+
 function qaThreadFor_(r) {
-  if (/^\d+\.\d+$/.test(String(r.QaThreadTs || ''))) return String(r.QaThreadTs);
+  if (validTs_(r.QaThreadTs)) return String(r.QaThreadTs);
   var ts = existingParents_()[r.AxoNumber];
   if (!ts) {
     var trackerUrl = ''; try { trackerUrl = ScriptApp.getService().getUrl() || ''; } catch (e) {}
@@ -1554,7 +1562,7 @@ function qaUpdateMessage_(u, closes) {
     u.status === 'Blocked' || u.status === 'Urgent/High Prio' ? ':warning:' : ':memo:';
   var note = String(u.notes || '').trim();
   if (note.length > 600) note = note.slice(0, 600) + '…';
-  var lines = [icon + ' *' + slackEsc_(u.status) + '* · ' + slackEsc_(u.qa) + ' · ' + slackEsc_(fmtDay_(u.shiftDate)) + ' ' + slackEsc_(u.shift) + ' shift'];
+  var lines = [icon + ' *AXO ' + slackEsc_(u.axoNumber) + ' · ' + slackEsc_(u.status) + '* · ' + slackEsc_(u.qa) + ' · ' + slackEsc_(fmtDay_(u.shiftDate)) + ' ' + slackEsc_(u.shift) + ' shift'];
   if (note) lines.push('> ' + slackEsc_(note).replace(/\n/g, '\n> '));
   var links = (u.files || []).map(function (f) { return '<' + f.url + '|' + slackEsc_(f.name || 'Test file').replace(/[|<>]/g, '') + '>'; });
   if (links.length) lines.push(links.join(' · '));
