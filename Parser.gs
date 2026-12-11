@@ -347,9 +347,11 @@ function axoNumbersIn(text) {
 }
 
 /* Target system of a #npd-cloud-testing deploy request ("update 8080",
-   "deploy ... to 1001"). '' when none. */
+   "deploy ... to 1001"), or of the reply confirming it ("Deployed
+   feature/axo-15792 to 1003 as well"). '' when none. */
 function deployTargetSystem(text) {
-  var s = cleanSlackText(text);
+  // URLs go first: a permalink's digits (p1797011309591069) are not a system.
+  var s = cleanSlackText(text).replace(/https?:\/\/\S+/g, ' ');
   var dev = s.match(DEVELOP_SYSTEM_RE);
   if (dev) return '8080';
   var ini = s.match(INITIAL_SYSTEM_RE);
