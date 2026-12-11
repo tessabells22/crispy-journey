@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-10.6';
+var BUILD = '2026-12-11.1';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -74,7 +74,7 @@ function onOpen() {
     .addItem('Import last 30 days from Slack', 'backfillSlack')
     .addItem('Start auto-sync (every 3 min)', 'setupSlackSync')
     .addItem('Sync now', 'syncSlack')
-    .addItem('Test #npd-cloud-testing access', 'testCloudTestingConnection')
+    .addItem('Test deploy channels access', 'testCloudTestingConnection')
     .addItem('Post a sample ready-for-QA message', 'testReadyNotification')
     .addItem('Sync from old Endorsement Tracker now', 'syncOldTracker')
     .addItem('Start old-tracker auto-sync (every 15 min)', 'setupOldTrackerSync')
@@ -402,6 +402,9 @@ function syncSince_(oldestTs, opts) {
    and backfills, only record; they never post.
    Script Properties:
      • CLOUD_TESTING_CHANNEL_ID   ID of #npd-cloud-testing (C…); blank = off
+     • PHP_DEPLOY_CHANNEL_ID      ID of #php-client-deployment-updates (G…/C…);
+                                  develop merge requests whose thread says
+                                  "Deployed to server" / "for testing"; blank = off
      • TEST_DEPLOY_CHANNEL_ID     optional test channel read the same way (e.g.
                                   #fake_deployment_requests); blank = off
      • READY_WINDOW_DAYS          days of #axo-assignments threads to watch (14)
@@ -602,11 +605,18 @@ function onShiftLine_() {
   }).join(' ');
 }
 
+/* Short priority for Slack: "BUG - CRITICAL" and "CRITICAL" -> CRITICAL, "HIGH (showstopper…)" -> HIGH. */
+function prioWord_(p) {
+  var s = String(p || '').trim();
+  if (/^(bug\b.*\b)?critical\b/i.test(s)) return 'CRITICAL';
+  return s.split(/[\s(]/)[0].toUpperCase();
+}
+
 function readyMessage_(r, trackerUrl, qas) {
   var dev = r.Readiness === 'develop';
   var head = (dev ? ':rocket: *AXO ' : ':large_green_circle: *AXO ') + slackEsc_(r.AxoNumber) + ' is ready for ' +
     (dev ? 'Develop' : 'Initial') + ' testing' + (r.ReadySystem ? ' in ' + slackEsc_(r.ReadySystem) : '') + '*' +
-    (r.Priority ? ' · ' + slackEsc_(String(r.Priority).split(/[\s(]/)[0].toUpperCase()) : '');
+    (r.Priority ? ' · ' + slackEsc_(prioWord_(r.Priority)) : '');
   var said = r.ReadyNote ? '_' + slackEsc_(r.ReadyBy || 'Dev') + ': "' + slackEsc_(r.ReadyNote) + '"_' : '';
   var who = dev && qas && qas.length ? 'Tested earlier by ' + slackEsc_(qas.join(', ')) : '';
   if (r._cleared && r._cleared.length) who = (who ? who + ' · ' : '') + 'Redeployed: ' + slackEsc_(r._cleared.join(', ')) + ' unassigned, back in Ready to test';
@@ -631,6 +641,10 @@ function deployChannels_() {
   var main = prop_('CLOUD_TESTING_CHANNEL_ID'), test = prop_('TEST_DEPLOY_CHANNEL_ID');
   if (main) out.push({ id: main, label: '#npd-cloud-testing', seenKey: 'CLOUD_SEEN' });
   if (test && test !== main) out.push({ id: test, label: '#' + (prop_('TEST_DEPLOY_CHANNEL_NAME') || 'fake_deployment_requests'), seenKey: 'CLOUD_SEEN_TEST' });
+  // #php-client-deployment-updates (Glenn, 2026-12-11): GitLab "Deployment Merge Request"
+  // posts for develop; a "Deployed to server" / "for testing" reply = ready in 8080.
+  var php = prop_('PHP_DEPLOY_CHANNEL_ID');
+  if (php && php !== main && php !== test) out.push({ id: php, label: '#php-client-deployment-updates', seenKey: 'PHP_DEPLOY_SEEN', merge: true });
   return out;
 }
 
@@ -656,19 +670,20 @@ function syncDeployChannel_(c) {
     var signals = [];
     messages.forEach(function (msg) {
       var text = msg.text || (msg.blocks ? blocksToText(msg.blocks) : '');
-      var nums = axoNumbersIn(text), system = deployTargetSystem(text);
+      var nums = axoNumbersIn(text), system = c.merge ? mergeRequestTarget(text) : deployTargetSystem(text);
       if (!nums.length || !system || !msg.reply_count) return;
       if (seen[msg.ts] && msg.latest_reply && Number(msg.latest_reply) <= Number(seen[msg.ts])) return;
       var replies = (slackApi_('conversations.replies', { channel: channel, ts: msg.ts, limit: 200 }).messages || [])
         .filter(function (r) { return r.ts !== msg.ts; });
-      var ok = replies.filter(function (r) { return isDeployedReply(r.text || (r.blocks ? blocksToText(r.blocks) : '')); })[0];
+      var isOk = c.merge ? isMergeDeployedReply : isDeployedReply;
+      var ok = replies.filter(function (r) { return isOk(r.text || (r.blocks ? blocksToText(r.blocks) : '')); })[0];
       seen[msg.ts] = msg.latest_reply || (replies.length ? replies[replies.length - 1].ts : msg.ts);
       if (!ok) return;
       var names = userNames_([ok.user].concat(mentionIds_(ok.text)).filter(Boolean));
       nums.forEach(function (n) {
         signals.push({
           axoNumber: n, stage: readyStageFor_(system), system: system, ts: ok.ts,
-          by: (names[ok.user] || ok.user || 'Dev') + ' in ' + c.label,
+          by: (names[ok.user] || ok.username || (ok.bot_profile && ok.bot_profile.name) || ok.user || 'Dev') + ' in ' + c.label,
           note: cleanSlackText(ok.text || '', names).replace(/\s+/g, ' ').trim().slice(0, 140),
           link: slackPermalink_(channel, ok.ts, msg.ts)
         });
@@ -701,9 +716,11 @@ function testCloudTestingConnection() {
       if (/not_in_channel|channel_not_found/.test(e.message)) throw new Error(c.label + ': join the channel with the Slack account behind SLACK_USER_TOKEN and check the ID (' + e.message + ').');
       throw e;
     }
-    var hits = (hist.messages || []).filter(function (m) { return axoNumbersIn(m.text || '').length && deployTargetSystem(m.text || ''); });
+    var txt = function (m) { return m.text || (m.blocks ? blocksToText(m.blocks) : ''); };
+    var target = function (m) { return c.merge ? mergeRequestTarget(txt(m)) : deployTargetSystem(txt(m)); };
+    var hits = (hist.messages || []).filter(function (m) { return axoNumbersIn(txt(m)).length && target(m); });
     console.log(c.label + ': read ' + (hist.messages || []).length + ' messages; ' + hits.length + ' deploy requests name an AXO and a system.');
-    hits.forEach(function (m) { console.log('  ' + axoNumbersIn(m.text).join(',') + ' → ' + deployTargetSystem(m.text) + ' · ' + (m.reply_count || 0) + ' replies'); });
+    hits.forEach(function (m) { console.log('  ' + axoNumbersIn(txt(m)).join(',') + ' → ' + target(m) + ' · ' + (m.reply_count || 0) + ' replies'); });
   });
 }
 
@@ -738,7 +755,7 @@ var NOTIFY_MAX = 8;
 function slackEsc_(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
 function newAxoMessage_(a, trackerUrl, threadUrl) {
-  var head = ':new: *New AXO ' + slackEsc_(a.AxoNumber) + '*' + (a.Priority ? ' · ' + slackEsc_(String(a.Priority).split(/[\s(]/)[0].toUpperCase()) : '');
+  var head = ':new: *New AXO ' + slackEsc_(a.AxoNumber) + '*' + (a.Priority ? ' · ' + slackEsc_(prioWord_(a.Priority)) : '');
   var facts = [];
   if (a.DueDate || a.DueDateRaw) facts.push('Due ' + slackEsc_(a.DueDate || a.DueDateRaw));
   if (a.Client) facts.push('Client ' + slackEsc_(a.Client));

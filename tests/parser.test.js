@@ -211,4 +211,17 @@ t('#npd-cloud-testing: AXO numbers, target system, deploy confirmation', () => {
   assert.strictEqual(P.readinessLabel('', ''), 'Waiting on dev');
 });
 
+t('php-client-deployment-updates: develop merge requests and their deployed replies', () => {
+  const req = '<@U1|Jeff-NPD> requested approval from <@U1|Jeff-NPD> for merging into develop\n• Axo 15786 Bug AXO: Net Value not populating\n• https://git.erp-is.com/x/-/merge_requests/557';
+  assert.strictEqual(P.mergeRequestTarget(req), '8080');
+  assert.deepStrictEqual(Array.from(P.axoNumbersIn(req)), ['15786']);
+  assert.deepStrictEqual(Array.from(P.axoNumbersIn('• Bugfix/axo 15766: Remove Commas')), ['15766']);
+  assert.strictEqual(P.mergeRequestTarget('<@U1> requested approval from <@U1> for merging into quality\n• Quality Update'), '');
+  assert.ok(!P.isMergeDeployedReply('Merged, <@U1|Jeff-NPD>\n<@U1|Jeff-NPD> clicked Mark as deployed'));
+  assert.ok(P.isMergeDeployedReply('Deployed to server, please test your changes <@U1|Jeff-NPD>'));
+  assert.ok(P.isMergeDeployedReply('<@U5|Ervin - QA> for testing'));
+  assert.ok(!P.isMergeDeployedReply('not deployed yet'));
+  assert.ok(!P.isMergeDeployedReply('is this deployed?'));
+});
+
 console.log(n + ' tests passed');
