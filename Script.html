@@ -392,15 +392,22 @@
   }
   /* "[Backend] - Bug AXO: Freight class missing" -> BE tag, Bug tag, "Freight class missing". */
   function splitTitle(t) {
-    var m = String(t || '').match(/^\s*\[\s*([a-z ]+)\s*\]\s*[-–:]?\s*(?:([a-z]+(?:\s+[a-z]+)?)\s+axo\s*[:\-–]\s*)?(.*)$/i);
-    if (!m) return { area: '', kind: '', rest: String(t || '') };
-    var ar = m[1].toLowerCase().replace(/\s/g, '');
-    var area = /^(frontend|fe)$/.test(ar) ? 'FE' : /^(backend|be)$/.test(ar) ? 'BE' : m[1].trim();
-    return { area: area, kind: (m[2] || '').trim(), rest: (m[3] || '').trim() || String(t || '') };
+    var s = String(t || ''), ref = '', area = '', kind = '', m;
+    // Some posts lead with a ticket ref: "[2774] - [Frontend] - Carrier Development: ...".
+    if ((m = s.match(/^\s*\[\s*(\d+)\s*\]\s*[-–:]?\s*/))) { ref = m[1]; s = s.slice(m[0].length); }
+    if ((m = s.match(/^\s*\[\s*([a-z ]+?)\s*\]\s*[-–:]?\s*/i))) {
+      var ar = m[1].toLowerCase().replace(/\s/g, '');
+      area = /^(frontend|fe)$/.test(ar) ? 'FE' : /^(backend|be)$/.test(ar) ? 'BE' : m[1].trim();
+      s = s.slice(m[0].length);
+    }
+    if ((m = s.match(/^\s*([a-z]+(?:\s+[a-z]+)?)\s+axo\s*[:\-–]\s*/i))) { kind = m[1].trim(); s = s.slice(m[0].length); }
+    else if ((m = s.match(/^\s*(new feature|bug|feature|story)\s*:\s*/i))) { kind = m[1].trim(); s = s.slice(m[0].length); }
+    if (/^new feature$/i.test(kind)) kind = 'Feature';
+    return { ref: ref, area: area, kind: kind, rest: s.trim() || String(t || '') };
   }
   function titleHtml(a) {
     var t = splitTitle(a.title);
-    return (t.area ? '<span class="t-area ' + (t.area === 'FE' ? 'fe' : t.area === 'BE' ? 'be' : '') + '" title="' + (t.area === 'FE' ? 'Frontend' : t.area === 'BE' ? 'Backend' : esc(t.area)) + '">' + esc(t.area) + '</span>' : '') +
+    return (t.ref ? '<span class="t-ref" title="Ref ' + esc(t.ref) + '">' + esc(t.ref) + '</span>' : '') + (t.area ? '<span class="t-area ' + (t.area === 'FE' ? 'fe' : t.area === 'BE' ? 'be' : '') + '" title="' + (t.area === 'FE' ? 'Frontend' : t.area === 'BE' ? 'Backend' : esc(t.area)) + '">' + esc(t.area) + '</span>' : '') +
       (t.kind ? '<span class="t-kind ' + esc(t.kind.toLowerCase().replace(/[^a-z]/g, '')) + '">' + esc(t.kind) + '</span>' : '') +
       '<span class="c-title" title="' + esc(a.title || '') + '">' + esc(t.rest || '(no title)') + '</span>';
   }
