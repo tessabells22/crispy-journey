@@ -275,7 +275,7 @@
     sel.removeAttribute('data-want');
   }
   function renderToolbar() {
-    fillSelect($('f-prio'), [['', 'Any priority'], ['Critical', 'Critical'], ['Bug', 'Bug'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['Feature', 'New feature'], ['(none)', 'Not set']]);
+    fillSelect($('f-prio'), [['', 'Any priority'], ['Critical', 'Critical'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['(none)', 'Not set'], ['Bug', 'Type: Bug'], ['Feature', 'Type: New feature']]);
     var clients = {}; all().forEach(function (a) { if (a.client) clients[a.client] = 1; });
     fillSelect($('f-client'), [['', 'Any client']].concat(Object.keys(clients).sort().map(function (c) { return [c, c]; })));
   }
@@ -357,15 +357,20 @@
     { key: 'closed', label: 'Closed', color: 'var(--g-done)', test: function (a) { return a.closed; } }
   ];
   var COLS = ['AXO', 'QA', 'Status', 'Priority', 'Due date', 'Ready for QA', 'Client', 'Dev', ''];
-  var PRIO_LABEL = { Critical: 'Critical', Bug: 'Bug', High: 'High', Medium: 'Medium', Low: 'Low', Feature: 'New feature' };
+  // Priority column shows levels only. The workflow's Priority field also carries types
+  // ("BUG", "NEW FEATURE"); those show as a type tag next to the title instead (Tessa, 2026-12-15).
+  // Sorting still uses PRIO_RANK, so a Bug AXO keeps its place above High.
+  var PRIO_LABEL = { Critical: 'Critical', High: 'High', Medium: 'Medium', Low: 'Low' };
+  function prioType(a) { return a.prio === 'Bug' || /^bug\b/i.test(a.priority || '') ? 'Bug' : a.prio === 'Feature' ? 'Feature' : ''; }
   function statusCell(a) {
     if (a.status) return '<span class="cell-status" style="--c:' + sColor(a.status) + '" title="' + esc(a.status) + '">' + esc(a.status) + '</span>';
     if (a.assigned.length) return '<span class="cell-status" style="--c:var(--s-asg)" title="Assigned, no update yet">Assigned</span>';
     return '<span class="cell-status empty-s">No QA yet</span>';
   }
   function prioCell(a) {
-    if (!a.priority) return '<span class="cell-status empty-s">—</span>';
-    return '<span class="cell-status prio-c ' + (a.prio || 'none') + '" title="' + esc(a.priority) + '">' + esc(PRIO_LABEL[a.prio] || shortPrio(a.priority)) + '</span>';
+    var lvl = PRIO_LABEL[a.prio];
+    if (!lvl) return '<span class="cell-status empty-s"' + (a.priority ? ' title="No priority level set (workflow says ' + esc(a.priority) + ')"' : '') + '>—</span>';
+    return '<span class="cell-status prio-c ' + a.prio + '" title="' + esc(a.priority) + '">' + esc(lvl) + '</span>';
   }
   function dueCell(a) {
     if (!a.dueDate) return '<span class="muted">' + esc(a.dueDateRaw || '—') + '</span>';
@@ -407,6 +412,7 @@
   }
   function titleHtml(a) {
     var t = splitTitle(a.title);
+    if (!t.kind) t.kind = prioType(a); // type from the Priority field when the title has none
     return (t.ref ? '<span class="t-ref" title="Ref ' + esc(t.ref) + '">' + esc(t.ref) + '</span>' : '') + (t.area ? '<span class="t-area ' + (t.area === 'FE' ? 'fe' : t.area === 'BE' ? 'be' : '') + '" title="' + (t.area === 'FE' ? 'Frontend' : t.area === 'BE' ? 'Backend' : esc(t.area)) + '">' + esc(t.area) + '</span>' : '') +
       (t.kind ? '<span class="t-kind ' + esc(t.kind.toLowerCase().replace(/[^a-z]/g, '')) + '">' + esc(t.kind) + '</span>' : '') +
       '<span class="c-title" title="' + esc(a.title || '') + '">' + esc(t.rest || '(no title)') + '</span>';
@@ -448,7 +454,7 @@
           items.map(rowHtml).join('') +
           '<div class="row sum" role="row"><div class="cell"></div><div class="cell"></div>' +
           '<div class="cell">' + battery(items, function (a) { return a.status ? sColor(a.status) : a.assigned.length ? 'var(--s-asg)' : 'var(--s-none)'; }, function (a) { return a.status || (a.assigned.length ? 'Assigned' : 'No QA yet'); }) + '</div>' +
-          '<div class="cell">' + battery(items, function (a) { return 'var(--p-' + (a.prio || 'none') + ')'; }, function (a) { return PRIO_LABEL[a.prio] || 'Not set'; }) + '</div>' +
+          '<div class="cell">' + battery(items, function (a) { return PRIO_LABEL[a.prio] ? 'var(--p-' + a.prio + ')' : 'var(--p-none)'; }, function (a) { return PRIO_LABEL[a.prio] || 'Not set'; }) + '</div>' +
           '<div class="cell">' + (dues.length ? '<span class="range">' + esc(fmtDay(dues[0])) + (dues.length > 1 && dues[dues.length - 1] !== dues[0] ? ' – ' + esc(fmtDay(dues[dues.length - 1])) : '') + '</span>' : '') + '</div>' +
           '<div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div></div>' +
           '</div></div>') + '</section>';
