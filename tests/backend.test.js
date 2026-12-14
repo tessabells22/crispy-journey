@@ -311,6 +311,26 @@ t('ready-for-QA: a workflow ping alone waits for the dev reply, then posts witho
   assert.ok(/AXO 16200 is ready for Initial testing\*/.test(ready[0]), ready[0]);
 });
 
+t('ready-for-QA: after Initial passed, the workflow ping alone is not a Develop deploy', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], parent = ts(60);
+  const replies = { [parent]: [] };
+  const history = [{ ts: parent, text: post(16210), reply_count: 0 }];
+  g.setFetch(readyFake(posts, () => history, replies));
+  g.ctx.syncSlack();
+  g.ctx.apiAddUpdate({ axoNumber: '16210', qa: 'Norma', shiftDate: '2026-12-08', shift: 'Day', status: 'Passed - Initial', notes: '' });
+  replies[parent].push({ ts: ts(15), user: 'U1', text: 'Please assign a tester <@U3>' });
+  history[0].reply_count = 1; history[0].latest_reply = ts(15);
+  g.ctx.syncSlack();
+  assert.ok(!posts.some((p) => /is ready for/.test(p)), posts.join('\n'));
+  replies[parent].push({ ts: ts(5), user: 'U2', text: '8080 is updated' });
+  history[0].reply_count = 2; history[0].latest_reply = ts(5);
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1);
+  assert.ok(/AXO 16210 is ready for Develop testing in 8080/.test(ready[0]), ready[0]);
+});
+
 t('ready-for-QA: #npd-cloud-testing counts once the deploy is confirmed, and reports missing scope', () => {
   const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', CLOUD_TESTING_CHANNEL_ID: 'C9', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
   const posts = [];

@@ -21,7 +21,7 @@
      • SLACK_LAST_TS      auto-managed; clear it to re-scan
    ============================================================ */
 
-var BUILD = '2026-12-15.1';
+var BUILD = '2026-12-15.2';
 var TZ = 'Asia/Manila';
 
 var AXO_SHEET = 'AXOs';
@@ -460,7 +460,11 @@ function applyReadiness_(signals, threadSeen, opts) {
       if (!list.length) return;
       var mine = ups[num] || [];
       var passedInitial = mine.some(function (u) { return u.Status === 'Passed - Initial'; }) || /\[\s*back[\s-]?end\s*\]/i.test(r.Title);
-      list.forEach(function (s) { if (!s.stage) s.stage = passedInitial ? 'develop' : 'initial'; });
+      // A stage-less signal is the workflow's "Please assign a tester" ping. It is not a
+      // deploy: after Initial passed, Develop waits for an actual 8080 deploy (Tessa, 2026-12-15).
+      if (passedInitial) list = list.filter(function (s) { return !!s.stage; });
+      if (!list.length) return;
+      list.forEach(function (s) { if (!s.stage) s.stage = 'initial'; });
       var sig = list[list.length - 1];
       var system = sig.system;
       if (!system) {
