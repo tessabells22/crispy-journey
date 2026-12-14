@@ -38,6 +38,9 @@
     { key: 'closed', label: 'Closed', color: 'var(--ok)', test: function (a) { return a.closed; } }
   ];
   // Untouched AXOs (no QA update, nobody assigned), for the Reports page.
+  // Ready / assigned / new / blocked / monitoring are board groups now; the rail keeps the rest.
+  // The header chips still open those queues on their own.
+  var RAIL_QUEUES = ['mine', 'due', 'stale', 'active', 'closed'];
   function needsQa(a) { return !a.closed && !a.latest && !a.assigned.length; }
   function queueDef(k) { return QUEUES.filter(function (q) { return q.key === k; })[0] || queueDef('active'); }
 
@@ -226,7 +229,7 @@
     ];
     stats[3][3] = stats[3][1] ? 'warm' : ''; stats[4][3] = stats[4][1] ? 'hot' : '';
     $('stats').innerHTML = stats.map(function (s) {
-      return '<button class="stat ' + s[3] + '" type="button" data-queue="' + s[0] + '"><b>' + s[1] + '</b><span>' + s[2] + '</span></button>';
+      return '<button class="stat ' + s[3] + '" type="button" data-queue="' + s[0] + '" style="--q:' + queueDef(s[0]).color + '"><b>' + s[1] + '</b><span>' + s[2] + '</span></button>';
     }).join('');
 
     var sl = S.data.slack, sync = $('sync'), txt, cls = 'sync';
@@ -247,7 +250,7 @@
 
   /* ---------- rail ---------- */
   function renderRail() {
-    $('queues').innerHTML = QUEUES.map(function (q) {
+    $('queues').innerHTML = QUEUES.filter(function (q) { return RAIL_QUEUES.indexOf(q.key) >= 0; }).map(function (q) {
       var n = all().filter(q.test).length;
       if (q.key === 'mine' && !me()) n = 0;
       return '<button class="queue' + (q.alert && n ? ' alert' : '') + '" type="button" data-queue="' + q.key + '" aria-current="' + (S.queue === q.key) + '" style="--q:' + q.color + '">' +
@@ -342,12 +345,159 @@
       ups.map(function (u) { return '<i style="--c:' + sColor(u.status) + '" title="' + esc(u.status + ' · ' + u.qa + ' · ' + fmtDay(u.shiftDate) + ' ' + u.shift) + '"></i>'; }).join('') + '</span>';
   }
 
+  /* ---------- board groups (table view) ----------
+     Each AXO lands in exactly one group, first match wins. Groups keep the
+     list's sort order and remember whether they are collapsed. */
+  var GROUPS = [
+    { key: 'ready', label: 'Ready to test', color: 'var(--g-ready)', test: function (a) { return a.readyNow && !a.assigned.length; } },
+    { key: 'attention', label: 'Blocked or failing', color: 'var(--g-bad)', test: function (a) { return !a.closed && (a.status === 'Blocked' || a.status === 'Urgent/High Prio' || /^Failed/.test(a.status)); } },
+    { key: 'monitor', label: 'Needs monitoring', color: 'var(--g-mon)', test: function (a) { return !a.closed && a.status === 'Needs Monitoring'; } },
+    { key: 'inqa', label: 'In QA', color: 'var(--g-qa)', test: function (a) { return !a.closed && (a.assigned.length > 0 || !!a.latest); } },
+    { key: 'waiting', label: 'Waiting on dev', color: 'var(--g-wait)', test: function (a) { return !a.closed; } },
+    { key: 'closed', label: 'Closed', color: 'var(--g-done)', test: function (a) { return a.closed; } }
+  ];
+  var COLS = ['AXO', 'QA', 'Status', 'Priority', 'Due date', 'Ready for QA', 'Client', 'Dev', ''];
+  var PRIO_LABEL = { Critical: 'Critical', Bug: 'Bug', High: 'High', Medium: 'Medium', Low: 'Low', Feature: 'New feature' };
+  function statusCell(a) {
+    if (a.status) return '<span class="cell-status" style="--c:' + sColor(a.status) + '" title="' + esc(a.status) + '">' + esc(a.status) + '</span>';
+    if (a.assigned.length) return '<span class="cell-status" style="--c:var(--s-asg)" title="Assigned, no update yet">Assigned</span>';
+    return '<span class="cell-status empty-s">No QA yet</span>';
+  }
+  function prioCell(a) {
+    if (!a.priority) return '<span class="cell-status empty-s">—</span>';
+    return '<span class="cell-status prio-c ' + (a.prio || 'none') + '" title="' + esc(a.priority) + '">' + esc(PRIO_LABEL[a.prio] || shortPrio(a.priority)) + '</span>';
+  }
+  function dueCell(a) {
+    if (!a.dueDate) return '<span class="muted">' + esc(a.dueDateRaw || '—') + '</span>';
+    var d = esc(fmtDay(a.dueDate));
+    if (a.closed) return '<span class="due-c done"><i aria-hidden="true">✓</i>' + d + '</span>';
+    if (a.dueIn < 0) return '<span class="due-c late" title="' + Math.abs(a.dueIn) + ' days overdue"><i aria-hidden="true">!</i>' + d + '</span>';
+    if (a.dueIn <= 2) return '<span class="due-c soon" title="' + (a.dueIn === 0 ? 'Due today' : 'Due in ' + a.dueIn + 'd') + '"><i aria-hidden="true">•</i>' + d + '</span>';
+    return '<span class="due-c">' + d + '</span>';
+  }
+  function readyCell(a) {
+    if (a.closed) return '<span class="muted">—</span>';
+    if (!a.readiness) return a.latest ? '<span class="muted">—</span>' : '<span class="rdy wait">Waiting on dev</span>';
+    var t = a.readiness === 'initial' ? 'Initial' + (a.readySystem ? ' · ' + a.readySystem : '') : 'Develop · ' + (a.readySystem || '8080');
+    var tip = (a.readyBy ? a.readyBy + ': ' : '') + (a.readyNote || '');
+    return '<span class="rdy ' + (a.readyNow ? 'now' : 'seen') + '" title="' + esc(tip) + '">' + esc(t) + '</span>';
+  }
+  function battery(items, colorOf, labelOf) {
+    var n = {}, order = [];
+    items.forEach(function (a) { var k = labelOf(a); if (!n[k]) { n[k] = 0; order.push(k); } n[k]++; });
+    var colors = {}; items.forEach(function (a) { colors[labelOf(a)] = colorOf(a); });
+    return '<span class="battery">' + order.map(function (k) {
+      return '<i style="--c:' + colors[k] + ';flex:' + n[k] + '" title="' + esc(k + ': ' + n[k]) + '"></i>';
+    }).join('') + '</span>';
+  }
+  /* "[Backend] - Bug AXO: Freight class missing" -> BE tag, Bug tag, "Freight class missing". */
+  function splitTitle(t) {
+    var s = String(t || ''), ref = '', area = '', kind = '', m;
+    // Some posts lead with a ticket ref: "[2774] - [Frontend] - Carrier Development: ...".
+    if ((m = s.match(/^\s*\[\s*(\d+)\s*\]\s*[-–:]?\s*/))) { ref = m[1]; s = s.slice(m[0].length); }
+    if ((m = s.match(/^\s*\[\s*([a-z ]+?)\s*\]\s*[-–:]?\s*/i))) {
+      var ar = m[1].toLowerCase().replace(/\s/g, '');
+      area = /^(frontend|fe)$/.test(ar) ? 'FE' : /^(backend|be)$/.test(ar) ? 'BE' : m[1].trim();
+      s = s.slice(m[0].length);
+    }
+    if ((m = s.match(/^\s*([a-z]+(?:\s+[a-z]+)?)\s+axo\s*[:\-–]\s*/i))) { kind = m[1].trim(); s = s.slice(m[0].length); }
+    else if ((m = s.match(/^\s*(new feature|bug|feature|story)\s*:\s*/i))) { kind = m[1].trim(); s = s.slice(m[0].length); }
+    if (/^new feature$/i.test(kind)) kind = 'Feature';
+    return { ref: ref, area: area, kind: kind, rest: s.trim() || String(t || '') };
+  }
+  function titleHtml(a) {
+    var t = splitTitle(a.title);
+    return (t.ref ? '<span class="t-ref" title="Ref ' + esc(t.ref) + '">' + esc(t.ref) + '</span>' : '') + (t.area ? '<span class="t-area ' + (t.area === 'FE' ? 'fe' : t.area === 'BE' ? 'be' : '') + '" title="' + (t.area === 'FE' ? 'Frontend' : t.area === 'BE' ? 'Backend' : esc(t.area)) + '">' + esc(t.area) + '</span>' : '') +
+      (t.kind ? '<span class="t-kind ' + esc(t.kind.toLowerCase().replace(/[^a-z]/g, '')) + '">' + esc(t.kind) + '</span>' : '') +
+      '<span class="c-title" title="' + esc(a.title || '') + '">' + esc(t.rest || '(no title)') + '</span>';
+  }
+  function rowHtml(a) {
+    var sl = slackLink(a);
+    var stale = a.stale ? '<span class="stale" title="Last update ' + esc(fmtDay(a.latest.shiftDate) + ' ' + a.latest.shift) + '">' + (a.shiftsSince - 1) + ' shifts quiet</span>' : '';
+    var owners = a.owners.length ? '<span class="avs"' + (a.assigned.length ? ' title="Assigned to ' + esc(a.assigned.join(', ')) + '"' : ' title="Updated by ' + esc(a.owners.join(', ')) + '"') + '>' +
+      a.owners.slice(0, 3).map(function (q) { return avatar(q, 'sm'); }).join('') + (a.owners.length > 3 ? '<span class="av sm more">+' + (a.owners.length - 3) + '</span>' : '') + '</span>'
+      : '<span class="av sm ghost" title="No QA yet" aria-label="No QA yet"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span>';
+    var note = a.latest && a.latest.notes ? a.latest.qa + ': ' + a.latest.notes : '';
+    return '<div class="row item' + (a.closed ? ' closed' : '') + '" role="row" data-open="' + esc(a.axoNumber) + '" aria-current="' + (S.open === a.axoNumber) + '" tabindex="0">' +
+      '<div class="cell c-item" role="cell"><span class="c-num">' + esc(a.axoNumber) + '</span>' + titleHtml(a) + stale +
+        '<button class="upd" type="button" data-update="' + esc(a.axoNumber) + '" title="' + esc(note || 'Add an update') + '" aria-label="Updates for AXO ' + esc(a.axoNumber) + '">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>' +
+        (a.updates.length ? '<b>' + a.updates.length + '</b>' : '<span class="plus">+</span>') + '</button></div>' +
+      '<div class="cell c-qa" role="cell">' + owners + '</div>' +
+      '<div class="cell c-st" role="cell"><button class="st-btn" type="button" data-pick="' + esc(a.axoNumber) + '" aria-haspopup="menu" title="Change status">' + statusCell(a) + '</button></div>' +
+      '<div class="cell c-pr" role="cell">' + prioCell(a) + '</div>' +
+      '<div class="cell c-due" role="cell">' + dueCell(a) + '</div>' +
+      '<div class="cell c-rdy" role="cell">' + readyCell(a) + '</div>' +
+      '<div class="cell c-cl" role="cell">' + (a.client ? '<span class="client">' + esc(a.client) + '</span>' : '<span class="muted">—</span>') + '</div>' +
+      '<div class="cell c-dev" role="cell">' + (a.devAssignees.length ? esc(a.devAssignees.join(', ')) : '<span class="muted">Not assigned</span>') + '</div>' +
+      '<div class="cell c-sl" role="cell">' + (sl ? '<a class="icon-btn" href="' + esc(sl) + '" target="_blank" rel="noopener" title="Open the Slack thread" aria-label="Open the Slack thread for AXO ' + esc(a.axoNumber) + '">' + SLACK_ICON + '</a>' : '') + '</div></div>';
+  }
+  function boardHtml(list) {
+    S.collapsed = S.collapsed || {};
+    var buckets = GROUPS.map(function () { return []; });
+    list.forEach(function (a) { for (var i = 0; i < GROUPS.length; i++) if (GROUPS[i].test(a)) { buckets[i].push(a); return; } });
+    return GROUPS.map(function (g, i) {
+      var items = buckets[i]; if (!items.length) return '';
+      var shut = !!S.collapsed[g.key];
+      var dues = items.filter(function (a) { return a.dueDate; }).map(function (a) { return a.dueDate; }).sort();
+      return '<section class="grp' + (shut ? ' shut' : '') + '" style="--g:' + g.color + '">' +
+        '<button class="g-head" type="button" data-grp="' + g.key + '" aria-expanded="' + !shut + '"><svg class="caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>' +
+        '<span class="g-name">' + esc(g.label) + '</span><span class="g-count">' + items.length + ' AXO' + (items.length === 1 ? '' : 's') + '</span></button>' +
+        (shut ? '' : '<div class="g-scroll"><div class="g-table" role="table" aria-label="' + esc(g.label) + '">' +
+          '<div class="row cols" role="row">' + COLS.map(function (c, j) { return '<div class="cell" role="columnheader">' + (j === 0 ? 'AXO' : esc(c)) + '</div>'; }).join('') + '</div>' +
+          items.map(rowHtml).join('') +
+          '<div class="row sum" role="row"><div class="cell"></div><div class="cell"></div>' +
+          '<div class="cell">' + battery(items, function (a) { return a.status ? sColor(a.status) : a.assigned.length ? 'var(--s-asg)' : 'var(--s-none)'; }, function (a) { return a.status || (a.assigned.length ? 'Assigned' : 'No QA yet'); }) + '</div>' +
+          '<div class="cell">' + battery(items, function (a) { return 'var(--p-' + (a.prio || 'none') + ')'; }, function (a) { return PRIO_LABEL[a.prio] || 'Not set'; }) + '</div>' +
+          '<div class="cell">' + (dues.length ? '<span class="range">' + esc(fmtDay(dues[0])) + (dues.length > 1 && dues[dues.length - 1] !== dues[0] ? ' – ' + esc(fmtDay(dues[dues.length - 1])) : '') + '</span>' : '') + '</div>' +
+          '<div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div></div>' +
+          '</div></div>') + '</section>';
+    }).join('');
+  }
+
+  /* Status picker on the row: choosing a status opens the update form with it
+     already ticked, so every status change still comes with notes. */
+  function closeStatusMenu() { var m = $('st-menu'); if (m) m.remove(); }
+  function openStatusMenu(btn) {
+    var num = btn.getAttribute('data-pick'), was = $('st-menu');
+    closeStatusMenu();
+    if (was && was.getAttribute('data-for') === num) return;
+    if (!requireMe()) return;
+    var a = S.byNum[num]; if (!a) return;
+    var m = document.createElement('div');
+    m.id = 'st-menu'; m.className = 'st-menu'; m.setAttribute('role', 'menu'); m.setAttribute('data-for', num);
+    m.innerHTML = S.data.statuses.map(function (st) {
+      return '<button type="button" role="menuitem" data-st="' + esc(st) + '" style="--c:' + sColor(st) + '"' + (st === a.status ? ' aria-current="true"' : '') + '>' + esc(st) + '</button>';
+    }).join('') + '<p>Opens your update with this status. Add notes, then save.</p>';
+    document.body.appendChild(m);
+    var r = btn.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+    var left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    var top = r.bottom + 6 + h > window.innerHeight ? r.top - h - 6 : r.bottom + 6;
+    m.style.left = left + 'px'; m.style.top = Math.max(8, top) + 'px';
+    m.onclick = function (e) {
+      var b = e.target.closest('[data-st]'); if (!b) return;
+      var st = b.getAttribute('data-st'); closeStatusMenu();
+      if (S.open === num && $('composer')) {
+        [].forEach.call(document.querySelectorAll('input[name="c-status"]'), function (r2) {
+          if (r2.value === st) { r2.checked = true; r2.dispatchEvent(new Event('change', { bubbles: true })); }
+        });
+        $('c-notes').focus(); return;
+      }
+      S.preStatus = st; openDetail(num, true);
+    };
+    var first = m.querySelector('[aria-current="true"]') || m.querySelector('button'); if (first) first.focus();
+  }
+
   function isView(q) { return q === 'reports' || q === 'handover'; }
   function renderBoard() {
     var rep = S.queue === 'reports', ho = S.queue === 'handover';
     $('board').hidden = rep || ho; $('reports').hidden = !rep; $('handover').hidden = !ho;
     $('reports-btn').setAttribute('aria-current', String(rep));
     $('handover-btn').setAttribute('aria-current', String(ho));
+    [].forEach.call(document.querySelectorAll('#tabs [data-tab]'), function (t) {
+      var k = t.getAttribute('data-tab');
+      t.setAttribute('aria-selected', String(k === 'board' ? !isView(S.queue) : S.queue === k));
+    });
     if (rep) { renderReports(); return; }
     if (ho) { renderHandover(); return; }
     syncSort();
@@ -360,25 +510,7 @@
         : '<b>Nothing here</b>No AXOs match this queue and these filters.';
       $('cards').innerHTML = '<div class="empty">' + msg + '</div>';
     } else {
-      $('cards').innerHTML = list.map(function (a) {
-        var meta = [];
-        if (a.client) meta.push('<span class="tag client">' + esc(a.client) + '</span>');
-        if (a.ticketNumber) meta.push('<span><span class="k">Ticket</span> ' + esc(a.ticketNumber) + '</span>');
-        meta.push('<span><span class="k">Dev</span> ' + (a.devAssignees.length ? esc(a.devAssignees.join(', ')) : 'not assigned') + '</span>');
-        if (a.assigned.length) meta.push('<span><span class="k">QA</span> ' + esc(a.assigned.join(', ')) + '</span>');
-        var dh = dueHtml(a); if (dh) meta.push(dh);
-        if (a.stale) meta.push('<span class="stale" title="Last update ' + esc(fmtDay(a.latest.shiftDate) + ' ' + a.latest.shift) + '">No update in ' + (a.shiftsSince - 1) + ' shifts</span>');
-        var sl = slackLink(a);
-        var note = a.latest && a.latest.notes ? '<div class="c-note"><b>' + esc(a.latest.qa) + ':</b> ' + esc(a.latest.notes) + '</div>' : '';
-        return '<article class="card' + (a.closed ? ' closed' : '') + '" data-open="' + esc(a.axoNumber) + '" aria-current="' + (S.open === a.axoNumber) + '" style="--sc:' + (a.status ? sColor(a.status) : 'var(--orange)') + '" tabindex="0">' +
-          '<div class="c-top"><span class="c-num">' + esc(a.axoNumber) + '</span>' + (a.priority ? '<span class="prio ' + a.prio + '" title="' + esc(a.priority) + '">' + esc(shortPrio(a.priority)) + '</span>' : '') +
-          axoPill(a) + readyTag(a) + (a.closed ? '<span class="tag closed">Closed</span>' : '') + '</div>' +
-          '<div class="c-title">' + esc(a.title || '(no title)') + '</div>' +
-          '<div class="c-meta">' + meta.join('') + '</div>' +
-          '<div class="c-side">' + (a.owners.length ? '<span class="avs"' + (a.assigned.length ? ' title="Assigned to ' + esc(a.assigned.join(', ')) + '"' : '') + '>' + a.owners.slice(0, 5).map(function (q) { return avatar(q); }).join('') + '</span>' : '') +
-          trail(a) + '<span class="c-acts">' + (sl ? '<a class="icon-btn" href="' + esc(sl) + '" target="_blank" rel="noopener" title="Open the Slack thread" aria-label="Open the Slack thread for AXO ' + esc(a.axoNumber) + '">' + SLACK_ICON + '</a>' : '') +
-          '<button class="upd-btn" type="button" data-update="' + esc(a.axoNumber) + '">Update</button></span></div>' + note + '</article>';
-      }).join('');
+      $('cards').innerHTML = boardHtml(list);
     }
     var total = all().filter(qd.test).length;
     $('count').textContent = list.length === total ? list.length + ' AXO' + (list.length === 1 ? '' : 's') : list.length + ' of ' + total + ' AXOs';
@@ -589,7 +721,8 @@
   }
   function composerHtml(a, u) {
     var cs = myShift();
-    var status = u ? u.status : (a.latest ? a.latest.status : 'In Progress');
+    var status = u ? u.status : (S.preStatus || (a.latest ? a.latest.status : 'In Progress'));
+    S.preStatus = '';
     var date = u ? u.shiftDate : cs.date, shift = u ? u.shift : cs.shift;
     var chips = S.data.statuses.map(function (s, i) {
       return '<label><input type="radio" name="c-status" value="' + esc(s) + '"' + (s === status ? ' checked' : '') + '><span style="--c:' + sColor(s) + '">' + esc(s) + '</span></label>';
@@ -661,7 +794,7 @@
     if (isView(S.queue)) a = null;
     if (!a) {
       S.open = '';
-      el.hidden = isView(S.queue) || window.matchMedia('(max-width:1240px)').matches;
+      el.hidden = true; // the item panel is a drawer; nothing to show until an AXO is opened
       $('scrim').hidden = true;
       shell.classList.toggle('no-detail', el.hidden);
       el.innerHTML = '<div class="d-empty"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>' +
@@ -833,8 +966,9 @@
   function loadPrefs() {
     var p = null;
     try { p = JSON.parse(store('npdqa.view') || 'null'); } catch (e) {}
-    if (!p) { S.queue = me() ? 'ready' : 'active'; return; }
-    S.queue = p.queue === 'needs' ? 'ready' : p.queue || 'active'; S.qa = p.qa || '';
+    if (!p) { S.queue = 'active'; return; }
+    // The board's groups replace these queues, so a saved one opens the full board.
+    S.queue = /^(needs|ready|assigned|new|attention|monitor)$/.test(p.queue || '') ? 'active' : p.queue || 'active'; S.qa = p.qa || '';
     if (p.prio) $('f-prio').setAttribute('data-want', p.prio === 'Urgent' ? 'Critical' : p.prio);
     if (p.client) $('f-client').setAttribute('data-want', p.client);
     if (p.sort && p.sort !== 'closed' && p.sort !== 'ready') { $('f-sort').value = p.sort; S.sort = p.sort; }
@@ -850,6 +984,16 @@
     $('me-select').onchange = function () { store('npdqa.me', this.value); S.composerFor = ''; render(); };
     $('help-btn').onclick = function () { $('help-dlg').showModal(); };
     $('help-close').onclick = function () { $('help-dlg').close(); };
+    $('theme-btn').onclick = function () {
+      var dark = isDark(); applyTheme(dark ? 'light' : 'dark'); store('npdqa.theme', dark ? 'light' : 'dark');
+    };
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { applyTheme(store('npdqa.theme')); });
+    $('tabs').onclick = function (e) {
+      var t = e.target.closest('[data-tab]'); if (!t) return;
+      var k = t.getAttribute('data-tab');
+      if (k === 'board') { if (isView(S.queue)) { S.queue = 'active'; savePrefs(); render(); } return; }
+      $(k === 'handover' ? 'handover-btn' : 'reports-btn').click();
+    };
     $('add-btn').onclick = function () { if (requireMe()) openPick(); };
     $('sync').onclick = function () {
       if (!S.data || !S.data.slack.configured) { toast('Slack sync is not set up.'); return; }
@@ -935,6 +1079,10 @@
 
     $('cards').onclick = function (e) {
       if (e.target.closest('a')) return;
+      var pk = e.target.closest('[data-pick]');
+      if (pk) { openStatusMenu(pk); return; }
+      var g = e.target.closest('[data-grp]');
+      if (g) { var k = g.getAttribute('data-grp'); S.collapsed[k] = !S.collapsed[k]; renderBoard(); return; }
       var u = e.target.closest('[data-update]'); if (u) { openDetail(u.getAttribute('data-update'), true); return; }
       var c = e.target.closest('[data-open]'); if (c) openDetail(c.getAttribute('data-open'));
     };
@@ -964,7 +1112,10 @@
       }
     };
     $('scrim').onclick = closeDetail;
+    document.addEventListener('mousedown', function (e) { if (!e.target.closest('#st-menu') && !e.target.closest('[data-pick]')) closeStatusMenu(); });
+    window.addEventListener('scroll', closeStatusMenu, { passive: true });
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && $('st-menu')) { closeStatusMenu(); return; }
       if (e.key === 'Escape' && S.open && !document.querySelector('dialog[open]')) closeDetail();
     });
     window.matchMedia('(max-width:1240px)').addEventListener('change', function () { if (S.data) renderDetail(); });
@@ -1002,6 +1153,19 @@
     window.addEventListener('scroll', onScroll, { passive: true });
   }
 
+  function isDark() {
+    var t = document.documentElement.getAttribute('data-theme');
+    return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  function applyTheme(t) {
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    else document.documentElement.removeAttribute('data-theme');
+    var b = $('theme-btn'), d = isDark();
+    b.setAttribute('aria-label', d ? 'Switch to light mode' : 'Switch to dark mode'); b.title = b.getAttribute('aria-label');
+    b.querySelector('.sun').style.display = d ? '' : 'none'; b.querySelector('.moon').style.display = d ? 'none' : '';
+  }
+
+  applyTheme(store('npdqa.theme'));
   wire();
   pinHeader();
   loadPrefs();
