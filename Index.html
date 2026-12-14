@@ -11,38 +11,29 @@
   <div class="topbar" id="topbar">
     <div class="hero-bar">
       <div class="brand">
-        <svg width="34" height="28" viewBox="0 0 36 32" role="img" aria-label="ShipERP">
-          <g class="box" fill="none" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+        <svg width="30" height="26" viewBox="0 0 36 32" role="img" aria-label="ShipERP">
+          <g class="box" fill="none" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
             <path d="M21 4 L34 9.5 L21 15 L8 9.5 Z"/><path d="M34 9.5 V22 L21 27.5 L8 22 V9.5"/><path d="M21 15 V27.5"/>
           </g>
-          <g class="speed" fill="none" stroke-width="2.1" stroke-linecap="round">
+          <g class="speed" fill="none" stroke-width="2.3" stroke-linecap="round">
             <path d="M1 12 H6.5"/><path d="M1 17.5 H5"/><path d="M2.5 23 H6"/>
           </g>
         </svg>
         <div class="wordmark">Ship<span>ERP</span></div>
-        <span class="app">NPD QA · AXO Tracker</span>
+        <span class="app">NPD QA</span>
       </div>
       <button class="sync" id="sync" type="button"><i></i><span id="sync-text">Loading</span></button>
-      <button class="btn btn-sm" id="help-btn" type="button">How to use</button>
-      <button class="btn btn-sm btn-primary" id="add-btn" type="button">Add update</button>
+      <button class="btn btn-sm btn-quiet" id="help-btn" type="button">How to use</button>
       <label class="me" id="me-wrap" for="me-select">
         <span class="av sm" id="me-av" aria-hidden="true">?</span>
         <select id="me-select" aria-label="Your name"><option value="">Pick your name</option></select>
       </label>
     </div>
   </div>
-  <header class="hero">
-    <div class="hero-main">
-      <div>
-        <div class="shift-line"><span class="dot"></span><span id="shift-line">Loading</span></div>
-        <h1 id="headline">Loading the tracker…</h1>
-      </div>
-      <div class="stats" id="stats"></div>
-    </div>
-  </header>
 
   <div class="shell" id="shell">
     <nav class="rail" aria-label="Queues">
+      <div class="ws"><span class="ws-ic" aria-hidden="true">QA</span><div><b>NPD QA workspace</b><small>AXO Tracker</small></div></div>
       <div>
         <h2>Queues</h2>
         <div class="queues" id="queues"></div>
@@ -56,6 +47,23 @@
         <div class="team" id="team"></div>
       </div>
     </nav>
+
+    <div class="main-col">
+    <header class="hero">
+      <div class="hero-main">
+        <div class="hero-title">
+          <h1>NPD QA AXO Tracker</h1>
+          <div class="shift-line"><span class="dot"></span><span id="shift-line">Loading</span><span class="sep">·</span><span id="headline">Loading the tracker…</span></div>
+        </div>
+        <button class="btn btn-primary" id="add-btn" type="button"><span aria-hidden="true">+</span> Add update</button>
+      </div>
+      <div class="stats" id="stats"></div>
+      <div class="tabs" role="tablist" id="tabs">
+        <button type="button" role="tab" data-tab="board" aria-selected="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg>Main table</button>
+        <button type="button" role="tab" data-tab="handover" aria-selected="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 12h12M12 6l6 6-6 6"/></svg>Shift handover</button>
+        <button type="button" role="tab" data-tab="reports" aria-selected="false"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Reports</button>
+      </div>
+    </header>
 
     <main class="board" id="board">
       <div class="board-head">
@@ -76,7 +84,7 @@
           <option value="ready">Sort: priority, then newest ready</option>
         </select>
       </div>
-      <div class="cards" id="cards"><div class="loading">Loading…</div></div>
+      <div class="groups" id="cards"><div class="loading">Loading…</div></div>
       <div class="foot"><span id="count"></span><span id="build"></span></div>
     </main>
 
@@ -108,6 +116,7 @@
       <div id="r-body"></div>
     </main>
 
+    </div>
     <div class="scrim" id="scrim" hidden></div>
     <aside class="detail" id="detail" aria-label="AXO details" hidden></aside>
   </div>
