@@ -188,8 +188,9 @@ t('ready-for-QA replies: system number plus a ready word, negations and question
   const r = (x) => JSON.parse(JSON.stringify(P.parseReadySignal(x)));
   assert.deepStrictEqual(r('ready for testing in <http://1006|1006>.'), { stage: 'initial', system: '1006' });
   assert.deepStrictEqual(r('deployed to 1002'), { stage: 'initial', system: '1002' });
-  assert.deepStrictEqual(r('Ok to move to Develop'), { stage: 'develop', system: '8080' });
-  assert.deepStrictEqual(r('good to go, you can move this to develop'), { stage: 'develop', system: '8080' });
+  // AXO 15792: the BA's go-ahead is not a deploy.
+  assert.strictEqual(P.parseReadySignal('Okay to move to Develop'), null);
+  assert.strictEqual(P.parseReadySignal('good to go, you can move this to develop'), null);
   assert.deepStrictEqual(r('8080 is updated'), { stage: 'develop', system: '8080' });
   for (const no of ['ok to move to develop?', 'not yet ready for testing in 1006', 'will be ready for testing in 1003 tomorrow',
     'hi boss requesting to update 8080', 'please deploy to 1001', 'ready for testing', 'testing in 1006 now', '<@U2> assigned to Axo 15764'])
@@ -220,7 +221,9 @@ t('php-client-deployment-updates: develop merge requests and their deployed repl
   assert.deepStrictEqual(Array.from(P.axoNumbersIn(req)), ['15786']);
   assert.deepStrictEqual(Array.from(P.axoNumbersIn('• Bugfix/axo 15766: Remove Commas')), ['15766']);
   assert.strictEqual(P.mergeRequestTarget('<@U1> requested approval from <@U1> for merging into quality\n• Quality Update'), '');
-  assert.ok(!P.isMergeDeployedReply('Merged, <@U1|Jeff-NPD>\n<@U1|Jeff-NPD> clicked Mark as deployed'));
+  assert.ok(P.isMergeDeployedReply('Merged, <@U1|Jeff-NPD>'));
+  assert.ok(P.isMergeDeployedReply('Merged, <@U1|Jeff-NPD>\n<@U1|Jeff-NPD> clicked *Mark as deployed*'));
+  assert.ok(!P.isMergeDeployedReply('15369 - deployment testing passed, test file sent'));
   assert.ok(P.isMergeDeployedReply('Deployed to server, please test your changes <@U1|Jeff-NPD>'));
   assert.ok(P.isMergeDeployedReply('<@U5|Ervin - QA> for testing'));
   assert.ok(!P.isMergeDeployedReply('not deployed yet'));
