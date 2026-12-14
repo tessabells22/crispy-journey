@@ -38,6 +38,9 @@
     { key: 'closed', label: 'Closed', color: 'var(--ok)', test: function (a) { return a.closed; } }
   ];
   // Untouched AXOs (no QA update, nobody assigned), for the Reports page.
+  // Ready / assigned / new / blocked / monitoring are board groups now; the rail keeps the rest.
+  // The header chips still open those queues on their own.
+  var RAIL_QUEUES = ['mine', 'due', 'stale', 'active', 'closed'];
   function needsQa(a) { return !a.closed && !a.latest && !a.assigned.length; }
   function queueDef(k) { return QUEUES.filter(function (q) { return q.key === k; })[0] || queueDef('active'); }
 
@@ -247,7 +250,7 @@
 
   /* ---------- rail ---------- */
   function renderRail() {
-    $('queues').innerHTML = QUEUES.map(function (q) {
+    $('queues').innerHTML = QUEUES.filter(function (q) { return RAIL_QUEUES.indexOf(q.key) >= 0; }).map(function (q) {
       var n = all().filter(q.test).length;
       if (q.key === 'mine' && !me()) n = 0;
       return '<button class="queue' + (q.alert && n ? ' alert' : '') + '" type="button" data-queue="' + q.key + '" aria-current="' + (S.queue === q.key) + '" style="--q:' + q.color + '">' +
@@ -387,6 +390,20 @@
       return '<i style="--c:' + colors[k] + ';flex:' + n[k] + '" title="' + esc(k + ': ' + n[k]) + '"></i>';
     }).join('') + '</span>';
   }
+  /* "[Backend] - Bug AXO: Freight class missing" -> BE tag, Bug tag, "Freight class missing". */
+  function splitTitle(t) {
+    var m = String(t || '').match(/^\s*\[\s*([a-z ]+)\s*\]\s*[-–:]?\s*(?:([a-z]+(?:\s+[a-z]+)?)\s+axo\s*[:\-–]\s*)?(.*)$/i);
+    if (!m) return { area: '', kind: '', rest: String(t || '') };
+    var ar = m[1].toLowerCase().replace(/\s/g, '');
+    var area = /^(frontend|fe)$/.test(ar) ? 'FE' : /^(backend|be)$/.test(ar) ? 'BE' : m[1].trim();
+    return { area: area, kind: (m[2] || '').trim(), rest: (m[3] || '').trim() || String(t || '') };
+  }
+  function titleHtml(a) {
+    var t = splitTitle(a.title);
+    return (t.area ? '<span class="t-area ' + (t.area === 'FE' ? 'fe' : t.area === 'BE' ? 'be' : '') + '" title="' + (t.area === 'FE' ? 'Frontend' : t.area === 'BE' ? 'Backend' : esc(t.area)) + '">' + esc(t.area) + '</span>' : '') +
+      (t.kind ? '<span class="t-kind ' + esc(t.kind.toLowerCase().replace(/[^a-z]/g, '')) + '">' + esc(t.kind) + '</span>' : '') +
+      '<span class="c-title" title="' + esc(a.title || '') + '">' + esc(t.rest || '(no title)') + '</span>';
+  }
   function rowHtml(a) {
     var sl = slackLink(a);
     var stale = a.stale ? '<span class="stale" title="Last update ' + esc(fmtDay(a.latest.shiftDate) + ' ' + a.latest.shift) + '">' + (a.shiftsSince - 1) + ' shifts quiet</span>' : '';
@@ -395,12 +412,12 @@
       : '<span class="av sm ghost" title="No QA yet" aria-label="No QA yet"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span>';
     var note = a.latest && a.latest.notes ? a.latest.qa + ': ' + a.latest.notes : '';
     return '<div class="row item' + (a.closed ? ' closed' : '') + '" role="row" data-open="' + esc(a.axoNumber) + '" aria-current="' + (S.open === a.axoNumber) + '" tabindex="0">' +
-      '<div class="cell c-item" role="cell"><span class="c-num">' + esc(a.axoNumber) + '</span><span class="c-title" title="' + esc(a.title || '') + '">' + esc(a.title || '(no title)') + '</span>' + stale +
+      '<div class="cell c-item" role="cell"><span class="c-num">' + esc(a.axoNumber) + '</span>' + titleHtml(a) + stale +
         '<button class="upd" type="button" data-update="' + esc(a.axoNumber) + '" title="' + esc(note || 'Add an update') + '" aria-label="Updates for AXO ' + esc(a.axoNumber) + '">' +
         '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>' +
         (a.updates.length ? '<b>' + a.updates.length + '</b>' : '<span class="plus">+</span>') + '</button></div>' +
       '<div class="cell c-qa" role="cell">' + owners + '</div>' +
-      '<div class="cell c-st" role="cell">' + statusCell(a) + '</div>' +
+      '<div class="cell c-st" role="cell"><button class="st-btn" type="button" data-pick="' + esc(a.axoNumber) + '" aria-haspopup="menu" title="Change status">' + statusCell(a) + '</button></div>' +
       '<div class="cell c-pr" role="cell">' + prioCell(a) + '</div>' +
       '<div class="cell c-due" role="cell">' + dueCell(a) + '</div>' +
       '<div class="cell c-rdy" role="cell">' + readyCell(a) + '</div>' +
@@ -429,6 +446,39 @@
           '<div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div></div>' +
           '</div></div>') + '</section>';
     }).join('');
+  }
+
+  /* Status picker on the row: choosing a status opens the update form with it
+     already ticked, so every status change still comes with notes. */
+  function closeStatusMenu() { var m = $('st-menu'); if (m) m.remove(); }
+  function openStatusMenu(btn) {
+    var num = btn.getAttribute('data-pick'), was = $('st-menu');
+    closeStatusMenu();
+    if (was && was.getAttribute('data-for') === num) return;
+    if (!requireMe()) return;
+    var a = S.byNum[num]; if (!a) return;
+    var m = document.createElement('div');
+    m.id = 'st-menu'; m.className = 'st-menu'; m.setAttribute('role', 'menu'); m.setAttribute('data-for', num);
+    m.innerHTML = S.data.statuses.map(function (st) {
+      return '<button type="button" role="menuitem" data-st="' + esc(st) + '" style="--c:' + sColor(st) + '"' + (st === a.status ? ' aria-current="true"' : '') + '>' + esc(st) + '</button>';
+    }).join('') + '<p>Opens your update with this status. Add notes, then save.</p>';
+    document.body.appendChild(m);
+    var r = btn.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+    var left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    var top = r.bottom + 6 + h > window.innerHeight ? r.top - h - 6 : r.bottom + 6;
+    m.style.left = left + 'px'; m.style.top = Math.max(8, top) + 'px';
+    m.onclick = function (e) {
+      var b = e.target.closest('[data-st]'); if (!b) return;
+      var st = b.getAttribute('data-st'); closeStatusMenu();
+      if (S.open === num && $('composer')) {
+        [].forEach.call(document.querySelectorAll('input[name="c-status"]'), function (r2) {
+          if (r2.value === st) { r2.checked = true; r2.dispatchEvent(new Event('change', { bubbles: true })); }
+        });
+        $('c-notes').focus(); return;
+      }
+      S.preStatus = st; openDetail(num, true);
+    };
+    var first = m.querySelector('[aria-current="true"]') || m.querySelector('button'); if (first) first.focus();
   }
 
   function isView(q) { return q === 'reports' || q === 'handover'; }
@@ -664,7 +714,8 @@
   }
   function composerHtml(a, u) {
     var cs = myShift();
-    var status = u ? u.status : (a.latest ? a.latest.status : 'In Progress');
+    var status = u ? u.status : (S.preStatus || (a.latest ? a.latest.status : 'In Progress'));
+    S.preStatus = '';
     var date = u ? u.shiftDate : cs.date, shift = u ? u.shift : cs.shift;
     var chips = S.data.statuses.map(function (s, i) {
       return '<label><input type="radio" name="c-status" value="' + esc(s) + '"' + (s === status ? ' checked' : '') + '><span style="--c:' + sColor(s) + '">' + esc(s) + '</span></label>';
@@ -908,8 +959,9 @@
   function loadPrefs() {
     var p = null;
     try { p = JSON.parse(store('npdqa.view') || 'null'); } catch (e) {}
-    if (!p) { S.queue = me() ? 'ready' : 'active'; return; }
-    S.queue = p.queue === 'needs' ? 'ready' : p.queue || 'active'; S.qa = p.qa || '';
+    if (!p) { S.queue = 'active'; return; }
+    // The board's groups replace these queues, so a saved one opens the full board.
+    S.queue = /^(needs|ready|assigned|new|attention|monitor)$/.test(p.queue || '') ? 'active' : p.queue || 'active'; S.qa = p.qa || '';
     if (p.prio) $('f-prio').setAttribute('data-want', p.prio === 'Urgent' ? 'Critical' : p.prio);
     if (p.client) $('f-client').setAttribute('data-want', p.client);
     if (p.sort && p.sort !== 'closed' && p.sort !== 'ready') { $('f-sort').value = p.sort; S.sort = p.sort; }
@@ -925,6 +977,10 @@
     $('me-select').onchange = function () { store('npdqa.me', this.value); S.composerFor = ''; render(); };
     $('help-btn').onclick = function () { $('help-dlg').showModal(); };
     $('help-close').onclick = function () { $('help-dlg').close(); };
+    $('theme-btn').onclick = function () {
+      var dark = isDark(); applyTheme(dark ? 'light' : 'dark'); store('npdqa.theme', dark ? 'light' : 'dark');
+    };
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { applyTheme(store('npdqa.theme')); });
     $('tabs').onclick = function (e) {
       var t = e.target.closest('[data-tab]'); if (!t) return;
       var k = t.getAttribute('data-tab');
@@ -1016,6 +1072,8 @@
 
     $('cards').onclick = function (e) {
       if (e.target.closest('a')) return;
+      var pk = e.target.closest('[data-pick]');
+      if (pk) { openStatusMenu(pk); return; }
       var g = e.target.closest('[data-grp]');
       if (g) { var k = g.getAttribute('data-grp'); S.collapsed[k] = !S.collapsed[k]; renderBoard(); return; }
       var u = e.target.closest('[data-update]'); if (u) { openDetail(u.getAttribute('data-update'), true); return; }
@@ -1047,7 +1105,10 @@
       }
     };
     $('scrim').onclick = closeDetail;
+    document.addEventListener('mousedown', function (e) { if (!e.target.closest('#st-menu') && !e.target.closest('[data-pick]')) closeStatusMenu(); });
+    window.addEventListener('scroll', closeStatusMenu, { passive: true });
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && $('st-menu')) { closeStatusMenu(); return; }
       if (e.key === 'Escape' && S.open && !document.querySelector('dialog[open]')) closeDetail();
     });
     window.matchMedia('(max-width:1240px)').addEventListener('change', function () { if (S.data) renderDetail(); });
@@ -1085,6 +1146,19 @@
     window.addEventListener('scroll', onScroll, { passive: true });
   }
 
+  function isDark() {
+    var t = document.documentElement.getAttribute('data-theme');
+    return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  function applyTheme(t) {
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    else document.documentElement.removeAttribute('data-theme');
+    var b = $('theme-btn'), d = isDark();
+    b.setAttribute('aria-label', d ? 'Switch to light mode' : 'Switch to dark mode'); b.title = b.getAttribute('aria-label');
+    b.querySelector('.sun').style.display = d ? '' : 'none'; b.querySelector('.moon').style.display = d ? 'none' : '';
+  }
+
+  applyTheme(store('npdqa.theme'));
   wire();
   pinHeader();
   loadPrefs();
