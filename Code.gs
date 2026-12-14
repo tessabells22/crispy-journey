@@ -709,6 +709,44 @@ function syncDeployChannel_(c) {
   }
 }
 
+/* Run from the editor: logs the newest posts of #php-client-deployment-updates
+   (or another deploy channel id passed in) with every text part Slack sends
+   and what the tracker's rules make of them. Read-only. */
+function debugDeployChannel(channelId, n) {
+  var c = deployChannels_().filter(function (x) { return x.id === (channelId || prop_('PHP_DEPLOY_CHANNEL_ID')); })[0];
+  if (!c) throw new Error('No deploy channel with that id; set PHP_DEPLOY_CHANNEL_ID first.');
+  var hist = slackApi_('conversations.history', { channel: c.id, limit: n || 12 }).messages || [];
+  var att = function (m) {
+    return (m.attachments || []).map(function (a) {
+      return [a.pretext, a.title, a.text, a.fallback].concat((a.fields || []).map(function (f) { return f.title + ': ' + f.value; })).filter(Boolean).join(' | ');
+    }).join(' || ');
+  };
+  hist.forEach(function (m) {
+    var t = deployMsgText_(m);
+    console.log('--- ' + m.ts + ' sub=' + (m.subtype || '') + ' bot=' + (m.bot_id || '') + ' user=' + (m.user || '') + ' replies=' + (m.reply_count || 0) +
+      '\nTEXT: ' + (m.text || '') + '\nBLOCKS: ' + (m.blocks ? blocksToText(m.blocks) : '') + '\nATTACH: ' + att(m) +
+      '\n=> axos=' + axoNumbersIn(t).join(',') + ' target=' + (c.merge ? mergeRequestTarget(t) : deployTargetSystem(t)));
+    if (!m.reply_count) return;
+    (slackApi_('conversations.replies', { channel: c.id, ts: m.ts, limit: 50 }).messages || []).slice(1).forEach(function (r) {
+      var rt = deployMsgText_(r);
+      console.log('    reply ' + r.ts + ' bot=' + (r.bot_id || '') + ' user=' + (r.user || '') + ' ok=' + (c.merge ? isMergeDeployedReply(rt) : isDeployedReply(rt)) + ' :: ' + rt.replace(/\s+/g, ' ').slice(0, 300));
+    });
+  });
+}
+
+/* Every text part of a deploy-channel message: text, blocks and legacy
+   attachments (GitLab and workflow bots often put the content there). */
+function deployMsgText_(m) {
+  var parts = [m.text || '', m.blocks ? blocksToText(m.blocks) : ''];
+  (m.attachments || []).forEach(function (a) {
+    parts.push(a.pretext, a.title, a.text, a.fallback);
+    (a.fields || []).forEach(function (f) { parts.push(f.title, f.value); });
+    if (a.blocks) parts.push(blocksToText(a.blocks));
+  });
+  var seen = {};
+  return parts.filter(function (x) { x = String(x || '').trim(); if (!x || seen[x]) return false; seen[x] = 1; return true; }).join('\n');
+}
+
 /* Run from the editor to check #npd-cloud-testing access and what would match. */
 function testCloudTestingConnection() {
   var chans = deployChannels_();
