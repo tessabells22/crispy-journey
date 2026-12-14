@@ -278,10 +278,15 @@ t('ready-for-QA: first run records silently, then a dev reply posts once to the 
   g.ctx.syncSlack(); // nothing new
   assert.strictEqual(posts.filter((p) => /is ready for/.test(p)).length, 1);
 
-  // Initial passes, BA says ok to move to Develop -> second post naming the QA.
+  // Initial passes, BA says ok to move to Develop: not deployed yet, so no post (AXO 15792).
   g.ctx.apiAddUpdate({ axoNumber: '16101', qa: 'Norma', shiftDate: '2026-12-08', shift: 'Day', status: 'Passed - Initial', notes: '' });
-  replies[parent].push({ ts: ts(1), user: 'U1', text: 'Ok to move to Develop' });
+  replies[parent].push({ ts: ts(2), user: 'U1', text: 'Okay to move to Develop' });
   history[1].latest_reply = replies[parent][3].ts; history[1].reply_count = 4;
+  g.ctx.syncSlack();
+  assert.strictEqual(posts.filter((p) => /is ready for/.test(p)).length, 1);
+  // The dev deploys to 8080 -> second post naming the QA.
+  replies[parent].push({ ts: ts(1), user: 'U2', text: '8080 is updated' });
+  history[1].latest_reply = replies[parent][4].ts; history[1].reply_count = 5;
   g.ctx.syncSlack();
   ready = posts.filter((p) => /is ready for/.test(p));
   assert.strictEqual(ready.length, 2);
@@ -690,6 +695,20 @@ t('redeploy: a later ready signal clears the assigned QA and posts again; the fi
   assert.ok(/Redeployed: Glenn unassigned/.test(ready[ready.length - 1]), ready.join('\n---\n'));
 });
 
+t('#php-client-deployment-updates: the bot\'s "Merged" reply on a develop merge is ready in 8080 (AXO 15792)', () => {
+  const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', PHP_DEPLOY_CHANNEL_ID: 'G7', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
+  const posts = [], dev = ts(90);
+  const cloud = {
+    php: [{ ts: dev, bot_id: 'B1', text: '<@U1> requested approval from <@U1> for merging into develop\n• AXO 15792 [2774] - [Frontend] - Carrier Development UPS Trade Direct logic updates\n• <https://git.erp-is.com/x/-/merge_requests/563>\nApprover: <@U1>\nDeployment options: ', reply_count: 1, latest_reply: ts(10) }],
+    replies: { [dev]: [{ ts: ts(10), bot_id: 'B1', text: 'Merged, <@U1>' }] }
+  };
+  g.setFetch(readyFake(posts, () => [{ ts: ts(300), text: post(15792) }], {}, cloud));
+  g.ctx.syncSlack();
+  const ready = posts.filter((p) => /is ready for/.test(p));
+  assert.strictEqual(ready.length, 1, ready.join('\n'));
+  assert.ok(/AXO 15792 is ready for Develop testing in 8080/.test(ready[0]), ready[0]);
+});
+
 t('test deploy channel (TEST_DEPLOY_CHANNEL_ID) is read like #npd-cloud-testing', () => {
   const g = loadGas({ props: { SLACK_USER_TOKEN: 'x', SLACK_CHANNEL_ID: 'G1', TEST_DEPLOY_CHANNEL_ID: 'C9', SLACK_NOTIFY_WEBHOOK: 'https://hooks.slack.com/services/T/B/X', READY_INIT: 'yes' } });
   const posts = [], req = ts(200);
@@ -712,13 +731,13 @@ t('#php-client-deployment-updates: a deployed reply on a develop merge request m
       { ts: qual, bot_id: 'B1', text: '<@U1> requested approval from <@U1> for merging into quality\n• Axo 15790 Quality Update', reply_count: 1, latest_reply: ts(5) }
     ],
     replies: {
-      [dev]: [{ ts: ts(85), bot_id: 'B1', text: 'Merged, <@U1>\n<@U1> clicked Mark as deployed' }],
+      [dev]: [{ ts: ts(85), bot_id: 'B1', text: 'Requesting approval from <@U1>' }],
       [qual]: [{ ts: ts(5), bot_id: 'B1', text: 'Deployed to server, please test your changes <@U1>' }]
     }
   };
   g.setFetch(readyFake(posts, () => [{ ts: ts(300), text: post(15786) }, { ts: ts(299), text: post(15790) }], {}, cloud));
   g.ctx.syncSlack();
-  assert.ok(!posts.some((p) => /is ready for/.test(p))); // merged only; quality merge ignored
+  assert.ok(!posts.some((p) => /is ready for/.test(p))); // not merged yet; quality merge ignored
   cloud.replies[dev].push({ ts: ts(10), bot_id: 'B1', username: 'Deployment Merge Request', text: 'Deployed to server, please test your changes <@U1>' },
     { ts: ts(9), user: 'U4', text: '<@U3> for testing' });
   cloud.php[0].reply_count = 3; cloud.php[0].latest_reply = ts(9);

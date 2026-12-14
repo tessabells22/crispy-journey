@@ -297,8 +297,9 @@ function closesAxo(title, status) {
    READY-FOR-QA SIGNALS
    A dev or BA tells QA an AXO is ready in one of three ways:
      • a reply in the AXO's #axo-assignments thread: "ready for testing in 1006"
-       (Initial round, systems 1001-1009) or "Ok to move to Develop" / "8080"
-       (Quality/Develop round, system 8080);
+       (Initial round, systems 1001-1009) or "8080 is updated" (Develop round,
+       system 8080). A BA's "Okay to move to Develop" is only approval: the AXO
+       is not on 8080 until it is deployed (Glenn/Tessa, 2026-12-15);
      • the workflow's "Please assign a tester" reply in that thread;
      • a deploy request in #npd-cloud-testing naming the AXO and the system,
        confirmed by a "this is deployed" (or "fyi @QA") reply.
@@ -322,7 +323,8 @@ function parseReadySignal(text, userNames) {
   // Keep a link's label: Slack often turns "1006" into <http://1006|1006>.
   var s = cleanSlackText(String(text == null ? '' : text).replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, '$2'), userNames).replace(/\s+/g, ' ').trim();
   if (!s || /\?\s*$/.test(s) || NOT_READY_RE.test(s)) return null;
-  if (MOVE_TO_DEVELOP_RE.test(s)) return { stage: 'develop', system: '8080' };
+  // "Okay to move to Develop" is the BA's go-ahead, not a deploy: wait for one.
+  if (MOVE_TO_DEVELOP_RE.test(s) && !/\b(deployed|updated)\b/i.test(s)) return null;
   if (!READY_WORD_RE.test(s)) return null;
   var dev = s.match(DEVELOP_SYSTEM_RE);
   if (dev) return { stage: 'develop', system: '8080' };
@@ -377,13 +379,18 @@ function mergeRequestTarget(text) {
   return /\bmerging\s+into\s+develop\b/i.test(cleanSlackText(text)) ? '8080' : '';
 }
 
-/* A thread reply on a develop merge request that says it is on the server
-   and ready for QA. "Merged" alone and the "clicked Mark as deployed" button
-   note don't count; the "Deployed to server" reply that follows does. */
+/* A thread reply on a develop merge request that says it is merged or on
+   the server: the bot's "Merged" reply, "Deployed to server, please test
+   your changes", or the dev's "@QA for testing". */
 function isMergeDeployedReply(text) {
-  var s = cleanSlackText(text).replace(/clicked\s+mark\s+as\s+\w+/gi, ' ').replace(/\s+/g, ' ').trim();
+  var s = cleanSlackText(text).replace(/\s+/g, ' ').trim();
   if (!s || /\?\s*$/.test(s)) return false;
   if (/\b(not|isn'?t|yet|will|once|until|pending|failed|error|revert(ed)?)\b/i.test(s)) return false;
+  // The GitLab bot's "Merged, @Dev" reply: a develop merge is on 8080 from then on.
+  // Devs often never click "Mark as deployed" or post "Deployed to server"
+  // (AXO 15369 was tested after "Merged" alone), so the merge counts (Tessa, 2026-12-15).
+  if (/^merged\b/i.test(s)) return true;
+  s = s.replace(/clicked\s+\*?mark\s+as\s+\w+\*?/gi, ' ');
   return /\bdeployed\b|\bplease test\b|\b(for|ready for|ok to|good to) (qa|test(ing)?)\b/i.test(s);
 }
 
